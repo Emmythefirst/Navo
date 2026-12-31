@@ -30,11 +30,27 @@ export interface Stats {
   readAt: number;
 }
 
+/**
+ * A ship that has just come home. No amount and no ship id: in public the harbour is totals only,
+ * because a list of finished stakes that nobody has collected yet would help scammers.
+ */
+export interface Homecoming {
+  key: string;
+  c: number;
+  s: number;
+  ghost?: 1;
+  at: number;
+  /** seconds at sea */
+  voyage: number;
+}
+
 export interface LiveSnapshot {
   now: number;
   stats: Stats;
   /** newest first */
   recent: ShipDetail[];
+  /** newest first */
+  home: Homecoming[];
 }
 
 export interface ShipPage {

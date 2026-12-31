@@ -1,5 +1,5 @@
 import { TILE, WORLD_W, classOf, isGhost, secondsToY, sizeOf } from '../shared/world.ts';
-import type { SeaShip, ShipDetail, ShipPage, Stats } from '../shared/api.ts';
+import type { Homecoming, SeaShip, ShipDetail, ShipPage, Stats } from '../shared/api.ts';
 import type { ShipRow } from './db.ts';
 
 const EDGE = 60;
@@ -35,6 +35,10 @@ export function publish(row: ShipRow, now = Date.now() / 1000): ShipDetail {
 
 export const onTheSea = ({ id, x, c, s, h, ghost }: ShipDetail): SeaShip => ({
   id, x, c, s, h, ...(ghost ? { ghost } : {}),
+});
+
+const comingHome = ({ x, c, s, h, ghost, departedAt }: ShipDetail): Homecoming => ({
+  key: `${h}-${x}`, c, s, at: h, voyage: h - departedAt, ...(ghost ? { ghost } : {}),
 });
 
 interface Chart {
@@ -115,6 +119,18 @@ export class Fleet {
 
   recent(count: number): ShipDetail[] {
     return this.read().byLeft.slice(0, count);
+  }
+
+  /** Ships whose lock ended after `since` and by `until`, newest first. */
+  cameHome(since: number, until: number): Homecoming[] {
+    const home: ShipDetail[] = [];
+    for (const ship of this.ships.values()) if (ship.h > since && ship.h <= until) home.push(ship);
+    return home.sort((a, b) => b.h - a.h).map(comingHome);
+  }
+
+  /** Redraw now instead of at the next half minute, so the harbour total moves as a ship docks. */
+  refresh() {
+    this.chart = null;
   }
 
   /** `after` is the id of the last ship already shown. */

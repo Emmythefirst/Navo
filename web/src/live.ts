@@ -1,4 +1,4 @@
-import type { LiveSnapshot, ShipDetail, ShipPage, Stats } from '../../shared/api.ts';
+import type { Homecoming, LiveSnapshot, ShipDetail, ShipPage, Stats } from '../../shared/api.ts';
 
 export async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -17,15 +17,18 @@ export const now = () => Date.now() / 1000 + clockOffset;
 export interface LiveState {
   stats: Stats | null;
   recent: ShipDetail[];
+  /** newest first */
+  home: Homecoming[];
   /** false when neither the live stream nor polling is getting through */
   connected: boolean;
 }
 
 /** Live updates over server-sent events, or by asking every 8 seconds where those are blocked. */
 export class Live {
-  state: LiveState = { stats: null, recent: [], connected: true };
+  state: LiveState = { stats: null, recent: [], home: [], connected: true };
   private readonly watchers = new Set<() => void>();
   private readonly departures = new Set<(ship: ShipDetail) => void>();
+  private readonly homecomings = new Set<(ship: Homecoming) => void>();
   private source: EventSource | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
   private failures = 0;
@@ -51,6 +54,11 @@ export class Live {
     return () => void this.departures.delete(listener);
   }
 
+  onHome(listener: (ship: Homecoming) => void) {
+    this.homecomings.add(listener);
+    return () => void this.homecomings.delete(listener);
+  }
+
   private set(change: Partial<LiveState>) {
     this.state = { ...this.state, ...change };
     for (const w of this.watchers) w();
@@ -67,6 +75,7 @@ export class Live {
     });
     source.addEventListener('stats', (e) => this.set({ stats: JSON.parse(e.data), connected: true }));
     source.addEventListener('left', (e) => this.arrive([JSON.parse(e.data)]));
+    source.addEventListener('home', (e) => this.dock([JSON.parse(e.data)]));
     source.onerror = () => {
       this.failures += 1;
       if (this.failures >= 2) this.startPolling();
@@ -77,8 +86,11 @@ export class Live {
     clockOffset = snapshot.now - Date.now() / 1000;
     const first = !this.state.stats;
     this.set({ stats: snapshot.stats, connected: true });
-    if (first) this.set({ recent: snapshot.recent });
-    else this.arrive(snapshot.recent.toReversed());
+    if (first) this.set({ recent: snapshot.recent, home: snapshot.home });
+    else {
+      this.arrive(snapshot.recent.toReversed());
+      this.dock(snapshot.home.toReversed());
+    }
   }
 
   /** Oldest first. Ships we already know are skipped, so a reconnect never repeats one. */
@@ -89,6 +101,15 @@ export class Live {
     if (!fresh.length) return;
     this.set({ recent: [...fresh.toReversed(), ...this.state.recent].slice(0, 20) });
     for (const ship of fresh) for (const d of this.departures) d(ship);
+  }
+
+  private dock(ships: Homecoming[]) {
+    const known = new Set(this.state.home.map((s) => s.key));
+    const newest = this.state.home[0]?.at ?? 0;
+    const fresh = ships.filter((s) => !known.has(s.key) && s.at >= newest);
+    if (!fresh.length) return;
+    this.set({ home: [...fresh.toReversed(), ...this.state.home].slice(0, 20) });
+    for (const ship of fresh) for (const h of this.homecomings) h(ship);
   }
 
   private startPolling() {

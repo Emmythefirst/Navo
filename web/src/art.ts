@@ -8,12 +8,12 @@ export interface Art {
 }
 
 const LIVE = {
-  sail: '#fbfffd', shade: '#cfe2de', mast: '#0b2b36', ink: '#0b2b36',
-  red: '#e4432f', blue: '#1f4e9c', white: '#fbfffd', foam: '#e9fbf5', skin: '#17404f', belly: '#5f8f9c',
+  sail: '#fdfeff', shade: '#cbdcee', mast: '#0a2140', ink: '#0a2140',
+  red: '#e4432f', wine: '#97202f', mint: '#8fe3cb', white: '#fdfeff', foam: '#e3f1ff', skin: '#0d2a55', belly: '#7fa3cf',
 };
 const GHOST: typeof LIVE = {
   sail: '#dbeaf4', shade: '#a9c3d6', mast: '#8fabc0', ink: '#7391a8',
-  red: '#8fabc0', blue: '#7f9db3', white: '#c6d9e6', foam: '#a9c3d6', skin: '#7391a8', belly: '#a9c3d6',
+  red: '#8fabc0', wine: '#7f9db3', mint: '#8fabc0', white: '#c6d9e6', foam: '#a9c3d6', skin: '#7391a8', belly: '#a9c3d6',
 };
 
 type Draw = (p: typeof LIVE) => string;
@@ -42,7 +42,7 @@ const sloop: Draw = (p) =>
   line('M50 72 V6', p.mast, 3) +
   fill('M47 10 Q30 40 14 64 L47 66z', p.sail) + fill('M47 10 Q40 42 36 65.4 L47 66z', p.shade) +
   fill('M54 14 Q80 40 90 64 L54 66z', p.sail) + fill('M54 14 Q60 42 62 65.7 L54 66z', p.shade) +
-  fill('M6 70 H98 Q92 88 78 90 H22 Q10 86 6 70z', p.blue) + fill('M7 74 H96.500 L94.500 78 H9z', p.white) +
+  fill('M6 70 H98 Q92 88 78 90 H22 Q10 86 6 70z', p.mint) + fill('M7 74 H96.500 L94.500 78 H9z', p.ink) +
   foam(12, 92, 88, p.foam);
 
 const brig: Draw = (p) =>
@@ -72,7 +72,7 @@ const flagship: Draw = (p) =>
   square(81, 10, 32, 22, p) + square(75, 36, 44, 27, p) + square(70, 67, 54, 36, p) +
   square(132, 20, 30, 21, p) + square(127, 45, 40, 26, p) + square(123, 75, 47, 31, p) +
   fill('M98 3 L72 9 L98 15z M46 21 L28 26 L46 31z M148 13 L128 18 L148 23z', p.red) +
-  fill('M4 84 H48 L54 108 H156 L164 100 H186 Q180 148 156 154 H46 Q14 150 4 84z', p.blue) +
+  fill('M4 84 H48 L54 108 H156 L164 100 H186 Q180 148 156 154 H46 Q14 150 4 84z', p.wine) +
   fill('M6.500 96 H51 L53 103 H8.500z M13 126 H179.500 L177 133 H16z', p.white) +
   [62, 82, 102, 122, 142].map((x) => `<rect x="${x}" y="114" width="9" height="7" fill="${p.white}"/>`).join('') +
   [18, 32].map((x) => `<rect x="${x}" y="108" width="8" height="8" fill="${p.white}"/>`).join('') +
@@ -104,6 +104,14 @@ const make = (palette: typeof LIVE) =>
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${draw(palette)}</svg>`,
   }));
 
+/** A whale seen through the water. */
+export const WHALE_BELOW: Art = {
+  w: 222,
+  h: 70,
+  waterline: 0.5,
+  svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 222 70" width="222" height="70"><path d="M36 35 Q24 30 6 10 Q34 12 48 28 Q90 4 150 8 Q206 14 216 35 Q206 56 150 62 Q90 66 48 42 Q34 58 6 60 Q24 40 36 35z" fill="#061737"/></svg>`,
+};
+
 export const SHIPS = make(LIVE);
 export const GHOSTS = make(GHOST);
 export const artFor = (c: number, ghost?: number) => (ghost ? GHOSTS : SHIPS)[c]!;
@@ -129,9 +137,9 @@ export const HARBOUR: Art = (() => {
     h,
     waterline: 0,
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
-<rect y="26" width="${w}" height="${h - 26}" fill="#c9d6cf"/><rect y="26" width="${w}" height="9" fill="#f1f7f3"/>
-<rect y="35" width="${w}" height="13" fill="#8fa7a3"/>
-<g transform="translate(0 40)">${house(24, 66, 40, '#fbfffd', '#1f4e9c', '#0b2b36')}${house(104, 88, 54, '#e4432f', '#0b2b36', '#fbfffd')}${house(206, 54, 34, '#a9d6cb', '#e4432f', '#0b2b36')}${crane(300)}${house(388, 96, 46, '#1f4e9c', '#0b2b36', '#fbfffd')}${house(498, 60, 58, '#fbfffd', '#e4432f', '#0b2b36')}${house(572, 72, 36, '#a9d6cb', '#1f4e9c', '#0b2b36')}${crane(676)}${house(738, 46, 44, '#e4432f', '#fbfffd', '#0b2b36')}</g>
-<rect y="158" width="${w}" height="${h - 158}" fill="#7f9c90"/>${pier(150)}${pier(350)}${pier(550)}${pier(750)}</svg>`,
+<rect y="26" width="${w}" height="${h - 26}" fill="#ccd6e2"/><rect y="26" width="${w}" height="9" fill="#f6faff"/>
+<rect y="35" width="${w}" height="13" fill="#8d9db4"/>
+<g transform="translate(0 40)">${house(24, 66, 40, '#fdfeff', '#2a5fc4', '#0a2140')}${house(104, 88, 54, '#e4432f', '#0a2140', '#fdfeff')}${house(206, 54, 34, '#8fe3cb', '#e4432f', '#0a2140')}${crane(300)}${house(388, 96, 46, '#2a5fc4', '#0a2140', '#fdfeff')}${house(498, 60, 58, '#fdfeff', '#e4432f', '#0a2140')}${house(572, 72, 36, '#8fe3cb', '#2a5fc4', '#0a2140')}${crane(676)}${house(738, 46, 44, '#e4432f', '#fdfeff', '#0a2140')}</g>
+<rect y="158" width="${w}" height="${h - 158}" fill="#8fa0b8"/>${pier(150)}${pier(350)}${pier(550)}${pier(750)}</svg>`,
   };
 })();

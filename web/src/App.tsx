@@ -19,7 +19,7 @@ const canDraw = hasWebGL();
 export type Picked = { id: string; ship: ShipDetail | null; failed: boolean };
 
 export function App() {
-  const { stats, recent, connected } = useSyncExternalStore(live.subscribe, () => live.state);
+  const { stats, recent, home, connected } = useSyncExternalStore(live.subscribe, () => live.state);
   const [screen, setScreen] = useState<'sea' | 'list'>(canDraw ? 'sea' : 'list');
   const [drawable, setDrawable] = useState(canDraw);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -81,6 +81,7 @@ export function App() {
           <SeaScreen
             stats={stats}
             recent={recent}
+            home={home}
             pickedId={pickedId ?? null}
             target={target}
             onArrived={() => setTarget(null)}

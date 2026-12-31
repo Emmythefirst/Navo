@@ -20,19 +20,32 @@ await app.listen({ port, host: '0.0.0.0' });
 console.log(`Navo is listening on ${port} with ${fleet.size} ships in memory`);
 reader.start();
 
-// Also keeps idle connections open through proxies.
-const beat = setInterval(() => {
+const sendStats = () => {
   getStats({ store, fleet, reader }).then(
     (stats) => feed.send('stats', stats),
     (e) => console.error('stats failed:', e.message),
   );
-}, 10_000);
+};
+// Also keeps idle connections open through proxies.
+const beat = setInterval(sendStats, 10_000);
+
+let watched = Date.now() / 1000;
+const harbour = setInterval(() => {
+  const now = Date.now() / 1000;
+  const home = fleet.cameHome(watched, now);
+  watched = now;
+  if (!home.length) return;
+  for (const ship of home.toReversed()) feed.send('home', ship);
+  fleet.refresh();
+  sendStats();
+}, 2000);
 
 let closing = false;
 async function close() {
   if (closing) return;
   closing = true;
   clearInterval(beat);
+  clearInterval(harbour);
   reader.halt();
   feed.end();
   await app.close();

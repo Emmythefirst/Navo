@@ -15,8 +15,9 @@ export function span(seconds: number): string {
   const s = Math.max(0, seconds);
   if (s < 60) return say(Math.floor(s), 'second');
   if (s < 3600) return say(Math.floor(s / 60), 'minute');
-  if (s < DAY) return say(Math.floor(s / 3600), 'hour');
-  if (s < 60 * DAY) return say(Math.round(s / DAY), 'day');
+  // A one-day lock is a few seconds short of a day once it is on the ledger.
+  if (s < DAY * 0.99) return say(Math.floor(s / 3600), 'hour');
+  if (s < 120 * DAY) return say(Math.round(s / DAY), 'day');
   if (s < 2 * YEAR) return say(Math.round(s / (YEAR / 12)), 'month');
   if (s <= 100 * YEAR) return say(Math.round(s / YEAR), 'year');
   return 'more than 100 years';

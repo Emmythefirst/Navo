@@ -127,7 +127,8 @@ test('nothing public ever carries a wallet or a ledger id', async () => {
   };
   const recent = await get('/api/recent');
   const bodies = [recent, await get('/api/ships?order=left'), await get('/api/ships?order=home'), await get('/api/sea/overview')];
-  const { recent: ships, stats } = JSON.parse(recent);
+  const { recent: ships, stats, home } = JSON.parse(recent);
+  assert.deepEqual(Object.keys(home[0]).sort(), ['at', 'c', 'key', 's', 'voyage'], 'a homecoming has no amount and no id');
   assert.deepEqual([stats.shipsAtSea, stats.inHarbour, stats.leftToday], [3, 1, 3]);
   for (const s of ships) bodies.push(await get(`/api/ships/${s.id}`));
   let onTiles = 0;
@@ -143,6 +144,17 @@ test('nothing public ever carries a wallet or a ledger id', async () => {
   assert.equal((await app.inject('/api/ships/LEDGER0001')).statusCode, 404);
   assert.equal((await app.inject('/api/sea/tiles/99/0')).statusCode, 400);
   await app.close();
+});
+
+test('each ship comes home once, in the moment its lock ends', async () => {
+  const { fleet, reader } = setup();
+  const t = now();
+  ledger = [stake(1, { homeAt: t + 10, departedAt: t - 90 }), stake(2, { homeAt: t + 12 }), stake(3)];
+  await reader.catchUp();
+  assert.equal(fleet.cameHome(t, t + 9).length, 0);
+  assert.deepEqual(fleet.cameHome(t + 9, t + 10).map((s) => s.voyage), [100]);
+  assert.equal(fleet.cameHome(t + 10, t + 12).length, 1);
+  assert.equal(fleet.cameHome(t + 12, t + 60).length, 0);
 });
 
 test('the list pages through every ship once, soonest home first', async () => {

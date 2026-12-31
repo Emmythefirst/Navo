@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ShipDetail, Stats } from '../../shared/api.ts';
-import { DAY, SCALE_MARKS, YEAR, yToSeconds } from '../../shared/world.ts';
+import type { Homecoming, ShipDetail, Stats } from '../../shared/api.ts';
+import { DAY, SCALE_MARKS, SHIP_CLASSES, YEAR, yToSeconds } from '../../shared/world.ts';
 import { ShipArt } from './ShipArt.tsx';
 import { ago, count, date, pi, span } from './format.ts';
 import { live, now } from './live.ts';
@@ -31,6 +31,7 @@ function describe(look: Look | null) {
 interface Props {
   stats: Stats | null;
   recent: ShipDetail[];
+  home: Homecoming[];
   pickedId: string | null;
   target: ShipDetail | null;
   onArrived: () => void;
@@ -40,7 +41,7 @@ interface Props {
   onBroken: () => void;
 }
 
-export function SeaScreen({ stats, recent, pickedId, target, onArrived, onPick, onShow, onAll, onBroken }: Props) {
+export function SeaScreen({ stats, recent, home, pickedId, target, onArrived, onPick, onShow, onAll, onBroken }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const engine = useRef<SeaEngine | null>(null);
   const marks = useRef<HTMLDivElement>(null);
@@ -97,9 +98,12 @@ export function SeaScreen({ stats, recent, pickedId, target, onArrived, onPick, 
   useEffect(() => {
     if (!ready || opened.current || !recent.length) return;
     opened.current = true;
-    if (!target) for (const ship of recent.slice(0, 3).toReversed()) engine.current?.launch(ship);
-  }, [ready, recent, target]);
+    if (target) return;
+    if (home[0]) engine.current?.dock(home[0]);
+    for (const ship of recent.slice(0, 2).toReversed()) engine.current?.launch(ship);
+  }, [ready, recent, home, target]);
   useEffect(() => live.onLeft((ship) => engine.current?.launch(ship)), []);
+  useEffect(() => live.onHome((ship) => engine.current?.dock(ship)), []);
 
   useEffect(() => {
     if (!ready || !target) return;
@@ -114,6 +118,8 @@ export function SeaScreen({ stats, recent, pickedId, target, onArrived, onPick, 
     return () => clearInterval(t);
   }, []);
   const last = recent[0];
+  const docked = home[0];
+  const homeIsNewer = !!docked && docked.at > (last?.departedAt ?? 0);
 
   const onKey = (e: React.KeyboardEvent) => {
     const sea = engine.current;
@@ -157,10 +163,18 @@ export function SeaScreen({ stats, recent, pickedId, target, onArrived, onPick, 
           </button>
           {last && (
             <div className="departures">
+              {homeIsNewer ? (
+                // Not a button: in public, a finished stake has no details to open.
+                <p className="last" key={docked.key}>
+                  <ShipArt ship={docked} />
+                  <span><b>A {SHIP_CLASSES[docked.c]!.toLowerCase()} came home</b><small>{ago(now() - docked.at).replace('just', 'Just')}, after {span(docked.voyage)} at sea</small></span>
+                </p>
+              ) : (
               <button className="last" key={last.id} onClick={() => onShow(last)}>
                 <ShipArt ship={last} />
                 <span><b>{pi(last.amount)}</b> set sail {ago(now() - last.departedAt)}<small>{last.ghost ? 'Locked for over 10 years' : `Home on ${date(last.h)}`}</small></span>
               </button>
+              )}
               <button className="all" onClick={onAll}>All</button>
             </div>
           )}

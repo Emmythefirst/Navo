@@ -1,10 +1,10 @@
 import 'pixi.js/unsafe-eval'; // Pixi's version that works under our no-eval security policy
 import { Application, Container, Graphics, Sprite, Text, Texture, TilingSprite } from 'pixi.js';
-import type { SeaShip, ShipDetail } from '../../../shared/api.ts';
+import type { Homecoming, SeaShip, ShipDetail } from '../../../shared/api.ts';
 import { unpackOverview } from '../../../shared/overview.ts';
 import { TILE, WORLD_H, WORLD_W, secondsToY } from '../../../shared/world.ts';
-import { type Art, GHOSTS, HARBOUR, SHIPS, dataUrl } from '../art.ts';
-import { ago, pi } from '../format.ts';
+import { type Art, GHOSTS, HARBOUR, SHIPS, WHALE_BELOW, dataUrl } from '../art.ts';
+import { ago, pi, span } from '../format.ts';
 import { getJson, now } from '../live.ts';
 import { LightField } from './lights.ts';
 
@@ -20,13 +20,13 @@ const LAUNCH_REACH = 520;
 
 // The water darkens with the length of the wait: [y, colour].
 const DEPTHS: [number, string][] = [
-  [0, '#3aa79f'],
-  [2700, '#2b9397'],
-  [7000, '#1f7f8d'],
-  [14000, '#19657d'],
-  [22500, '#134c6b'],
-  [27500, '#0c2f50'],
-  [WORLD_H, '#081f3c'],
+  [0, '#3f86e0'],
+  [2700, '#2f72d2'],
+  [7000, '#245fbd'],
+  [14000, '#1b4a9f'],
+  [22500, '#143780'],
+  [27500, '#0c2358'],
+  [WORLD_H, '#08173f'],
 ];
 
 /** How wide a ship is drawn, from its compressed size. Twice as wide for about every 60 times more Pi. */
@@ -37,6 +37,20 @@ interface Afloat {
   y: number;
   phase: number;
   sprite: Sprite | null;
+  /** whales only: the shape below the water and the ring it makes when it breaks the surface */
+  below?: { shadow: Sprite; ripple: Sprite };
+}
+interface Docking {
+  home: Homecoming;
+  x: number;
+  y: number;
+  age: number;
+  /** seconds since it reached the quay, or -1 while still sailing in */
+  docked: number;
+  sprite: Sprite;
+  label: Text;
+  flags: Graphics;
+  ripple: Sprite;
 }
 interface Launch {
   ship: ShipDetail;
@@ -73,8 +87,20 @@ interface Options {
   onLook: (look: Look) => void;
 }
 
+const SAIL_IN = 9;
+const STAY = 7;
+const SAIL_IN_FROM = 300;
+/** Piers stand this far apart along the quay, the first at 75. */
+const PIER = 100;
+
+// A whale is under water most of the time and comes up for a while.
+const WHALE_CYCLE = 34;
+const WHALE_UP = 13;
+const ROCK_REACH = 320;
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const smooth = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const ease = (t: number) => clamp(t, 0, 1) ** 2 * (3 - 2 * clamp(t, 0, 1));
 const phaseOf = (id: string) => ((id.charCodeAt(0) * 31 + id.charCodeAt(1) * 7 + id.charCodeAt(2)) % 628) / 100;
 
 async function drawTexture(art: Art, scale: number): Promise<Texture> {
@@ -101,6 +127,28 @@ function waterTexture(): Texture {
   ctx.fillStyle = ramp;
   ctx.fillRect(0, 0, 4, 1024);
   return Texture.from(canvas);
+}
+
+function rippleTexture(): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 110;
+  const ctx = canvas.getContext('2d')!;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.ellipse(128, 55, 122, 50, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  return Texture.from(canvas);
+}
+
+function labelFor(text: string) {
+  return new Text({
+    text,
+    style: { fontFamily: '"Sofia Sans Variable", sans-serif', fontWeight: '700', fontSize: 15, fill: '#ffffff', stroke: { color: '#0a2140', width: 4, join: 'round' }, align: 'center' },
+    resolution: 2,
+    anchor: { x: 0.5, y: 0 },
+  });
 }
 
 function waveTexture(): Texture {
@@ -136,6 +184,11 @@ export class SeaEngine {
   private readonly pool: Sprite[] = [];
   private launches: Launch[] = [];
   private queue: ShipDetail[] = [];
+  private dockings: Docking[] = [];
+  private homeQueue: Homecoming[] = [];
+  private readonly deep = new Container();
+  private whaleBelow!: Texture;
+  private ripple!: Texture;
 
   private flight: Flight | null = null;
   private drift = { x: 0, y: 0 };
@@ -167,7 +220,7 @@ export class SeaEngine {
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       autoDensity: true,
       antialias: false,
-      background: '#2b9397',
+      background: '#2f72d2',
       powerPreference: 'low-power',
     });
     const engine = new SeaEngine(app, host, options);
@@ -188,24 +241,27 @@ export class SeaEngine {
   }
 
   private async build() {
-    const [live, ghosts, shore] = await Promise.all([
+    const [live, ghosts, shore, below] = await Promise.all([
       Promise.all(SHIPS.map((a) => drawTexture(a, 2.5))),
       Promise.all(GHOSTS.map((a) => drawTexture(a, 2.5))),
       drawTexture(HARBOUR, 2),
+      drawTexture(WHALE_BELOW, 2),
       document.fonts.load('700 20px "Sofia Sans Variable"').catch(() => {}),
     ]);
     this.live = live;
     this.ghosts = ghosts;
+    this.whaleBelow = below;
+    this.ripple = rippleTexture();
 
     // World positions are (x, -y): out to sea is up the screen.
     const water = new Sprite(waterTexture());
     water.position.set(-WORLD_W, -WORLD_H * 1.0);
     water.width = WORLD_W * 3;
     water.height = WORLD_H;
-    const farWater = new Graphics().rect(-WORLD_W, -WORLD_H - 4000, WORLD_W * 3, 4002).fill('#081f3c');
+    const farWater = new Graphics().rect(-WORLD_W, -WORLD_H - 4000, WORLD_W * 3, 4002).fill('#08173f');
     this.waves = new TilingSprite({ texture: waveTexture(), width: this.w, height: this.h });
 
-    const land = new Graphics().rect(-WORLD_W, 20, WORLD_W * 3, 6000).fill('#7f9c90');
+    const land = new Graphics().rect(-WORLD_W, 20, WORLD_W * 3, 6000).fill('#8fa0b8');
     const quay = new Container();
     for (let x = -HARBOUR.w; x < WORLD_W + HARBOUR.w; x += HARBOUR.w) {
       const s = new Sprite(shore);
@@ -223,7 +279,7 @@ export class SeaEngine {
     this.fleet.sortableChildren = true;
     const back = new Container();
     back.addChild(farWater, water);
-    this.world.addChild(land, quay, this.ring, this.fleet);
+    this.world.addChild(land, this.deep, quay, this.ring, this.fleet);
     this.app.stage.addChild(back, this.waves, this.lights.mesh, this.world);
     this.back = back;
 
@@ -438,11 +494,11 @@ export class SeaEngine {
     }
   }
 
-  private texture(ship: SeaShip) {
+  private texture(ship: Pick<SeaShip, 'c' | 'ghost'>) {
     return (ship.ghost ? this.ghosts : this.live)[ship.c]!;
   }
 
-  private dress(sprite: Sprite, ship: SeaShip) {
+  private dress(sprite: Sprite, ship: Pick<SeaShip, 'c' | 's' | 'ghost'>) {
     const art = SHIPS[ship.c]!;
     sprite.texture = this.texture(ship);
     sprite.anchor.set(0.5, art.waterline);
@@ -454,6 +510,10 @@ export class SeaEngine {
   private release(a: Afloat) {
     if (!a.sprite) return;
     a.sprite.removeFromParent();
+    a.sprite.visible = true;
+    a.below?.shadow.destroy();
+    a.below?.ripple.destroy();
+    delete a.below;
     this.pool.push(a.sprite);
     a.sprite = null;
   }
@@ -464,14 +524,10 @@ export class SeaEngine {
     const ship = this.queue.shift()!;
     const sprite = this.pool.pop() ?? new Sprite();
     this.dress(sprite, ship);
-    const label = new Text({
-      text: pi(ship.amount),
-      style: { fontFamily: '"Sofia Sans Variable", sans-serif', fontWeight: '700', fontSize: 15, fill: '#ffffff', stroke: { color: '#0b2b36', width: 4, join: 'round' }, align: 'center' },
-      resolution: 2,
-      anchor: { x: 0.5, y: 0 },
-    });
+    const label = labelFor(pi(ship.amount));
     // Use both halves of the water in turn, so two launches never sit on each other.
-    this.side = -this.side;
+    // Ships come home on the left, so while one does, others leave on the right.
+    this.side = this.dockings.length ? 1 : -this.side;
     // The label is about 170 pixels wide and the time scale covers the right edge.
     const left = Math.max(-300, 90 - this.w / 2);
     const right = Math.min(300, this.w / 2 - 175);
@@ -481,6 +537,109 @@ export class SeaEngine {
     this.launches.push({ ship, x, y: 4, age: 0, sprite, label });
   }
   private side = 1;
+
+  /** A ship whose lock has just ended sails in and ties up in front of whoever is watching. */
+  dock(home: Homecoming) {
+    this.homeQueue.push(home);
+    if (this.homeQueue.length > 3) this.homeQueue.shift();
+  }
+
+  private startDocking() {
+    if (!this.homeQueue.length || this.dockings.length || this.view.zoom < SHIPS_ONLY || this.view.y > 200) return;
+    if (this.launches.some((l) => l.y < SAIL_IN_FROM && l.x < this.view.x)) return; // let the way clear
+    const home = this.homeQueue.shift()!;
+    const wish = this.view.x + Math.max(-260, 95 - this.w / 2) / this.view.zoom;
+    const x = clamp(75 + Math.ceil((wish - 75) / PIER) * PIER, 75, WORLD_W - 25);
+    const sprite = this.pool.pop() ?? new Sprite();
+    this.dress(sprite, home);
+    const label = labelFor('Coming home');
+    label.anchor.y = 1;
+    const flags = new Graphics();
+    const ripple = new Sprite(this.ripple);
+    ripple.anchor.set(0.5);
+    ripple.alpha = 0;
+    this.deep.addChild(ripple);
+    this.fleet.addChild(sprite, flags, label);
+    this.dockings.push({ home, x, y: SAIL_IN_FROM, age: this.o.still ? SAIL_IN : 0, docked: -1, sprite, label, flags, ripple });
+  }
+
+  private moveDockings(dt: number) {
+    this.startDocking();
+    this.dockings = this.dockings.filter((d) => {
+      d.age += dt;
+      const art = SHIPS[d.home.c]!;
+      const w = Math.max(shipWidth(d.home.s), 78 / this.view.zoom);
+      const h = (w * art.h) / art.w;
+      // Slows as it nears the quay.
+      d.y = 9 + (SAIL_IN_FROM - 9) * (1 - clamp(d.age / SAIL_IN, 0, 1)) ** 2;
+      if (d.docked < 0 && d.age >= SAIL_IN) {
+        d.docked = 0;
+        d.label.text = `Home after ${span(d.home.voyage)}`;
+      } else if (d.docked >= 0) d.docked += dt;
+
+      const alpha = clamp(d.age * 1.5, 0, 1) * (d.docked > STAY ? 1 - clamp((d.docked - STAY) / 1.5, 0, 1) : 1);
+      d.sprite.setSize(w, h);
+      d.sprite.position.set(d.x, -d.y);
+      d.sprite.zIndex = 2e5;
+      d.sprite.alpha = alpha;
+
+      const hoist = d.docked < 0 ? 0 : this.o.still ? 1 : 1 - (1 - clamp(d.docked / 0.7, 0, 1)) ** 3;
+      this.bunting(d.flags, w, h * art.waterline, hoist);
+      d.flags.position.set(d.x, -d.y);
+      d.flags.zIndex = 2e5 + 1;
+      d.flags.alpha = alpha;
+
+      d.label.scale.set(1 / this.view.zoom);
+      d.label.position.set(d.x, -d.y - h * art.waterline - (5 + 17 * hoist) / this.view.zoom);
+      d.label.zIndex = 1e6;
+      d.label.alpha = alpha;
+      this.spread(d.ripple, d.x, d.y, d.docked, w * 2.4);
+
+      const done = d.docked > STAY + 1.5;
+      if (done) {
+        d.sprite.removeFromParent();
+        this.pool.push(d.sprite);
+        d.label.destroy();
+        d.flags.destroy();
+        d.ripple.destroy();
+      }
+      return !done;
+    });
+  }
+
+  /** Signal flags strung from bow to mast top to stern, the way ships dress for arriving home. */
+  private bunting(g: Graphics, w: number, height: number, hoist: number) {
+    g.clear();
+    if (hoist <= 0) return;
+    const colours = ['#e4432f', '#fdfeff', '#8fe3cb', '#0a2140', '#fdfeff', '#e4432f', '#8fe3cb', '#fdfeff', '#e4432f'];
+    const top = -(height * 0.45 + height * 0.68 * hoist);
+    const size = Math.max(w * 0.125, 9 / this.view.zoom);
+    const at = (i: number) => {
+      const t = (i / (colours.length - 1)) * 2 - 1;
+      return { x: t * w * 0.72, y: top + Math.abs(t) ** 1.4 * height * 0.75 * hoist };
+    };
+    g.moveTo(at(0).x, at(0).y);
+    for (let i = 1; i < colours.length; i += 1) g.lineTo(at(i).x, at(i).y);
+    g.stroke({ color: '#0a2140', width: 1 / this.view.zoom });
+    colours.forEach((colour, i) => {
+      const { x, y } = at(i);
+      const wave = this.o.still ? 0 : Math.sin(this.clock * 5 + i) * size * 0.18;
+      g.poly([x - size / 2, y, x + size / 2, y, x + wave, y + size * 1.25]).fill(colour);
+    });
+  }
+
+  /** A ring spreading over the water. `age` is seconds since the splash. */
+  private spread(ring: Sprite, x: number, y: number, age: number, reach: number) {
+    const t = age / 2.4;
+    if (this.o.still || t < 0 || t > 1) {
+      ring.alpha = 0;
+      return;
+    }
+    const w = reach * (0.25 + 0.75 * (1 - (1 - t) ** 2));
+    ring.setSize(w, w * 0.43);
+    ring.position.set(x, -y);
+    ring.alpha = 0.7 * (1 - t);
+  }
 
   private moveLaunches(dt: number) {
     this.startLaunch();
@@ -546,6 +705,13 @@ export class SeaEngine {
         a.sprite = this.pool.pop() ?? new Sprite();
         this.dress(a.sprite, a.ship);
         this.fleet.addChild(a.sprite);
+        if (a.ship.c === 5) {
+          const below = { shadow: new Sprite(this.whaleBelow), ripple: new Sprite(this.ripple) };
+          below.shadow.anchor.set(0.5);
+          below.ripple.anchor.set(0.5);
+          this.deep.addChild(below.shadow, below.ripple);
+          a.below = below;
+        }
       } else if (!seen) this.release(a);
     }
 
@@ -636,6 +802,7 @@ export class SeaEngine {
     }
     const near = clamp((zoom - LIGHTS_ONLY) / (SHIPS_ONLY - LIGHTS_ONLY), 0, 1);
     this.fleet.alpha = near;
+    this.deep.alpha = near;
     this.lights.aim(x, y, zoom, this.w, this.h, this.app.renderer.resolution, 1 - near);
 
     const flow = this.o.still ? 0 : this.clock * 5;
@@ -645,6 +812,7 @@ export class SeaEngine {
     this.waves.tilePosition.set(this.world.x + flow * zoom, this.world.y);
 
     this.moveLaunches(dt);
+    this.moveDockings(dt);
     this.sail();
     this.report();
   }
@@ -653,6 +821,14 @@ export class SeaEngine {
     this.ring.visible = false;
     const leaving = this.launches.find((l) => l.ship.id === this.selected);
     if (leaving) this.circle(leaving.sprite, shipWidth(leaving.ship.s));
+    const splashes: { x: number; y: number; age: number; strength: number }[] = [];
+    if (!this.o.still) {
+      for (const a of this.afloat.values()) {
+        if (!a.below) continue;
+        const age = this.whaleClock(a);
+        if (age < 7) splashes.push({ x: a.ship.x, y: a.y, age, strength: shipWidth(a.ship.s) / 150 });
+      }
+    }
     for (const a of this.afloat.values()) {
       const { sprite } = a;
       if (!sprite) continue;
@@ -665,11 +841,47 @@ export class SeaEngine {
       const bob = this.o.still ? 0 : Math.sin(this.clock * 1.3 + a.phase * 3);
       const k = w / sprite.texture.width;
       sprite.scale.set(k * (Math.abs(heading) < 0.12 ? 0.12 : heading), (((w * art.h) / art.w) / sprite.texture.height));
-      sprite.position.set(a.ship.x + sx, -a.y + bob * w * 0.012);
-      sprite.rotation = bob * 0.025;
+      // The swell from a whale rolls outwards and rocks each ship as it passes.
+      let rock = 0;
+      if (!a.below) {
+        for (const s of splashes) {
+          const d = Math.hypot(a.ship.x - s.x, (a.y - s.y) * 1.6);
+          if (d < ROCK_REACH) rock += Math.exp(-(((d - s.age * 60) / 45) ** 2)) * (1 - d / ROCK_REACH) * Math.min(1.4, s.strength);
+        }
+      }
+      const roll = rock > 0.01 ? Math.sin(this.clock * 7 + a.phase) * rock : 0;
+      sprite.position.set(a.ship.x + sx, -a.y + bob * w * 0.012 - rock * w * 0.1);
+      sprite.rotation = bob * 0.025 + roll * 0.3;
       sprite.zIndex = -a.y;
+      // Make room for a ship coming home, so nobody misses it.
+      let clear = 1;
+      for (const d of this.dockings) {
+        const gap = Math.hypot(a.ship.x - d.x, a.y - d.y - 18) / (90 / this.view.zoom + w * 0.4);
+        clear = Math.min(clear, 1 - (1 - ease((gap - 0.6) * 2)) * 0.85 * d.sprite.alpha);
+      }
+      sprite.alpha = clear;
+      if (a.below) this.breathe(a, sprite, w, sx, heading);
       if (a.ship.id === this.selected) this.circle(sprite, w);
     }
+  }
+
+  /** Seconds since this whale last broke the surface. */
+  private whaleClock(a: Afloat) {
+    return (this.clock + (a.phase / 6.28) * WHALE_CYCLE) % WHALE_CYCLE;
+  }
+
+  private breathe(a: Afloat, sprite: Sprite, w: number, sx: number, heading: number) {
+    const { shadow, ripple } = a.below!;
+    const t = this.whaleClock(a);
+    // It stays up while someone is reading about it, and always when motion is reduced.
+    const up = this.o.still || a.ship.id === this.selected ? 1 : Math.min(ease(t / 1.4), ease((WHALE_UP - t) / 1.4));
+    sprite.visible = up > 0.02;
+    sprite.scale.y *= up;
+    shadow.setSize(w * 0.95, w * 0.3);
+    shadow.scale.x *= heading < 0 ? -1 : 1;
+    shadow.position.set(a.ship.x + sx, -a.y);
+    shadow.alpha = 0.55 * (1 - up);
+    this.spread(ripple, a.ship.x + sx, a.y, t < WHALE_UP - 2 ? t : t - (WHALE_UP - 1), w * 2.2);
   }
 
   private circle(sprite: Sprite, width: number) {

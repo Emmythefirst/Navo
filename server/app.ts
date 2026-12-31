@@ -30,7 +30,7 @@ export class LiveFeed {
     res.on('close', () => this.listeners.delete(res));
   }
 
-  send(event: 'left' | 'stats' | 'snapshot', data: unknown, to?: ServerResponse) {
+  send(event: 'left' | 'home' | 'stats' | 'snapshot', data: unknown, to?: ServerResponse) {
     const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of to ? [to] : this.listeners) res.write(text);
   }
@@ -67,6 +67,7 @@ export async function buildApp(parts: Parts) {
     now: Math.floor(Date.now() / 1000),
     stats: await getStats(parts),
     recent: fleet.recent(12),
+    home: fleet.cameHome(Date.now() / 1000 - 3600, Date.now() / 1000).slice(0, 5),
   });
 
   app.get('/api/health', async () => ({ ok: true, ready: parts.reader.ready, readAt: parts.reader.readAt }));
