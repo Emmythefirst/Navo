@@ -1,0 +1,25 @@
+{
+  "source": "https://api.mainnet.minepi.com claimable balances for the Ecosystem Directory marker address",
+  "takenAt": "2026-12-31T09:43:22Z",
+  "totalRecords": 77097,
+  "atSea": { "ships": 43675, "pi": 47645185, "wallets": 15006, "walletsWithSeveralShips": 6469 },
+  "homeNotCollected": { "ships": 33422, "pi": 11127016, "wallets": 21140, "homeOver30Days": 27880 },
+  "newLast24h": { "ships": 993, "pi": 961126 },
+  "comingHome": { "next24h": 815, "next7d": 4226 },
+  "stakeSizePi": { "p10": 2, "median": 51, "p90": 1000, "p99": 11000, "max": 7000000 },
+  "shipsAtSeaBySizePi": {
+    "under1": { "ships": 686, "pi": 120 },
+    "1to10": { "ships": 8300, "pi": 25687 },
+    "10to100": { "ships": 14549, "pi": 441175 },
+    "100to1000": { "ships": 14387, "pi": 3784495 },
+    "1000to10000": { "ships": 4888, "pi": 10840108 },
+    "10000to100000": { "ships": 816, "pi": 15680351 },
+    "100000up": { "ships": 49, "pi": 16873250 }
+  },
+  "shipsAtSeaLockedOver10Years": 1587,
+  "shipsAtSeaLockedOver100Years": 296,
+  "shipsAtSeaByVoyageDays": {
+    "under8": 426, "8to32": 7577, "32to100": 10455, "100to200": 5151,
+    "200to370": 10596, "370to1100": 5474, "1100to1million": 3811, "over1million": 185
+  }
+}

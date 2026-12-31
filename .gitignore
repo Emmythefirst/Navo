@@ -1,0 +1,15 @@
+# Local-only handoff file, never committed
+progress.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+validation-key.txt
+
+# Local working files (logs, clones, notes)
+.local/
+
+node_modules/
+dist/
+*.log
