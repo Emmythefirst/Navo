@@ -1,0 +1,47 @@
+# Navo
+
+Every ship is someone's real Pi, backing a Pi app. Find yours.
+
+Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real stake, read from Pi's public Mainnet ledger. The nearer a ship is to the harbour, the sooner its Pi unlocks. Navo never holds, moves or locks anyone's Pi.
+
+## What works today
+
+- The live sea: every stake at sea, new ones arriving seconds after they reach the ledger, no sign-in needed
+- The same ships as a plain list, for screen readers and phones without WebGL
+
+Claiming a ship, "your Pi is home", the flag payment and islands come next.
+
+## Run it
+
+Needs Node 24 or newer and Docker.
+
+```
+npm install
+docker run -d --name navo-db -e POSTGRES_USER=navo -e POSTGRES_PASSWORD=navo -e POSTGRES_DB=navo \
+  -p 127.0.0.1:5433:5432 -v navo-db:/var/lib/postgresql/data postgres:16-alpine
+cp .env.example .env
+npm run build
+npm start
+```
+
+Open http://localhost:8787. The first start reads the whole ledger, about 77,000 stakes, which takes 5 to 10 minutes. After that it only reads what is new.
+
+To work on the app with live reload, run `npm run dev:server` and `npm run dev:web` side by side and open http://localhost:5173.
+
+Tests use a separate database:
+
+```
+docker exec navo-db createdb -U navo navo_test
+npm test
+```
+
+## How it fits together
+
+```
+Pi ledger -> reader -> PostgreSQL -> API and live updates -> app
+```
+
+- `server/reader.ts` asks the ledger for new stakes every 5 seconds. Every 6 hours it walks the whole ledger to find stakes that have been collected, because those vanish without notice.
+- `server/fleet.ts` turns a stored stake into what the public may see. Wallet addresses and ledger ids never leave the server; each ship gets a random id of its own.
+- `shared/world.ts` is the map: how time until home becomes distance from the harbour.
+- `web/src/sea/engine.ts` draws the sea with PixiJS.

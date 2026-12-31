@@ -71,3 +71,16 @@ export const sizeOf = (pi: number) => Math.round(10 * Math.log10(Math.min(1e7, M
 
 /** Locked for more than ten years from the day it left: a ghost ship. Never give it a countdown. */
 export const isGhost = (departedAt: number, homeAt: number) => homeAt - departedAt > 10 * YEAR;
+
+/** The reverse of secondsToY, for saying how far from home a place on the sea is. */
+export function yToSeconds(y: number): number {
+  if (y <= 0) return 0;
+  for (let i = 1; i < MARKS.length; i += 1) {
+    const [t1, y1] = MARKS[i]!;
+    if (y <= y1) {
+      const [t0, y0] = MARKS[i - 1]!;
+      return t0 + ((y - y0) / (y1 - y0)) * (t1 - t0);
+    }
+  }
+  return 100 * YEAR + 1;
+}

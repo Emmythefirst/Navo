@@ -146,8 +146,8 @@ export async function buildApp(parts: Parts) {
   if (existsSync(DIST)) {
     await app.register(statics, {
       root: DIST,
-      setHeaders: (res, path) =>
-        res.setHeader(
+      setHeaders: (reply, path) =>
+        reply.header(
           'Cache-Control',
           path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
         ),

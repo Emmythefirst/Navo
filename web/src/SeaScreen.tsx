@@ -1,0 +1,171 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ShipDetail, Stats } from '../../shared/api.ts';
+import { DAY, SCALE_MARKS, YEAR, yToSeconds } from '../../shared/world.ts';
+import { ShipArt } from './ShipArt.tsx';
+import { ago, count, date, pi, span } from './format.ts';
+import { live, now } from './live.ts';
+import type { Look, SeaEngine } from './sea/engine.ts';
+
+const STOPS = SCALE_MARKS.filter((m) => m.label !== '100 years');
+const still = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Where a distance from the harbour falls on the evenly spaced rail, 0 at home to 1 at ten years. */
+function onRail(y: number) {
+  const last = STOPS.length - 1;
+  const next = STOPS.findIndex((s) => s.y > y);
+  if (next === -1) return 1;
+  if (next === 0) return 0;
+  const a = STOPS[next - 1]!.y;
+  return (next - 1 + (y - a) / (STOPS[next]!.y - a)) / last;
+}
+
+function describe(look: Look | null) {
+  if (look && look.zoom < 0.42) return 'Every light is one real stake. The red ones hold 10,000 Pi or more.';
+  if (!look || look.y < 60) return 'The nearer the harbour, the sooner home.';
+  const seconds = yToSeconds(look.middle);
+  if (seconds > 100 * YEAR) return 'Ships out here are locked for more than 100 years.';
+  if (seconds > 10 * YEAR) return `Ghost waters. Ships here are locked for about ${span(seconds)}.`;
+  return `Ships here are home in about ${span(Math.max(seconds, DAY / 24))}.`;
+}
+
+interface Props {
+  stats: Stats | null;
+  recent: ShipDetail[];
+  pickedId: string | null;
+  target: ShipDetail | null;
+  onArrived: () => void;
+  onPick: (id: string | null) => void;
+  onShow: (ship: ShipDetail) => void;
+  onAll: () => void;
+  onBroken: () => void;
+}
+
+export function SeaScreen({ stats, recent, pickedId, target, onArrived, onPick, onShow, onAll, onBroken }: Props) {
+  const host = useRef<HTMLDivElement>(null);
+  const engine = useRef<SeaEngine | null>(null);
+  const marks = useRef<HTMLDivElement>(null);
+  const pointer = useRef<HTMLSpanElement>(null);
+  const harbour = useRef<HTMLParagraphElement>(null);
+  const [ready, setReady] = useState(false);
+  const [caption, setCaption] = useState(() => describe(null));
+  const [whole, setWhole] = useState(false);
+
+  const calls = useRef({ onPick, onBroken });
+  calls.current = { onPick, onBroken };
+
+  useEffect(() => {
+    let gone = false;
+    const onLook = (look: Look) => {
+      const place = (y: number) => look.height - (y - look.y) * look.zoom;
+      for (const el of marks.current?.children ?? []) {
+        const at = place(Number((el as HTMLElement).dataset.y));
+        (el as HTMLElement).style.transform = `translateY(${at}px)`;
+        (el as HTMLElement).style.visibility = at > -20 && at < look.height + 20 ? 'visible' : 'hidden';
+      }
+      if (pointer.current) pointer.current.style.bottom = `${onRail(look.y < 60 ? 0 : look.middle) * 100}%`;
+      if (harbour.current) {
+        const at = place(0) + 104;
+        harbour.current.style.transform = `translateY(${at}px)`;
+        harbour.current.style.visibility = at < look.height && look.zoom > 0.6 ? 'visible' : 'hidden';
+      }
+      setCaption(describe(look));
+      setWhole(look.zoom < 0.42);
+    };
+    // The drawing code is loaded on its own, so the numbers are on screen before it arrives.
+    import('./sea/engine.ts')
+      .then(({ SeaEngine }) => SeaEngine.create(host.current!, { still: still(), onLook, onTap: (id) => calls.current.onPick(id) }))
+      .then((made) => {
+        if (gone) return made.destroy();
+        engine.current = made;
+        // ?probe lets the browser checks see where ships are drawn. It holds only what is on screen.
+        if (new URLSearchParams(location.search).has('probe')) Object.assign(window, { sea: made });
+        setReady(true);
+      })
+      .catch((e) => {
+        console.error('The sea could not be drawn:', e);
+        if (!gone) calls.current.onBroken();
+      });
+    return () => {
+      gone = true;
+      engine.current?.destroy();
+      engine.current = null;
+    };
+  }, []);
+
+  // Open with the last few real departures, so the first seconds are never empty.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!ready || opened.current || !recent.length) return;
+    opened.current = true;
+    if (!target) for (const ship of recent.slice(0, 3).toReversed()) engine.current?.launch(ship);
+  }, [ready, recent, target]);
+  useEffect(() => live.onLeft((ship) => engine.current?.launch(ship)), []);
+
+  useEffect(() => {
+    if (!ready || !target) return;
+    engine.current?.goToShip(target);
+    onArrived();
+  }, [ready, target, onArrived]);
+  useEffect(() => engine.current?.select(pickedId), [pickedId, ready]);
+
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const last = recent[0];
+
+  const onKey = (e: React.KeyboardEvent) => {
+    const sea = engine.current;
+    const move = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
+    if (!sea || !(move || ['+', '=', '-'].includes(e.key))) return;
+    e.preventDefault();
+    if (move) sea.nudge(move[0]!, move[1]!);
+    else sea.zoomBy(e.key === '-' ? 1 / 1.3 : 1.3);
+  };
+
+  return (
+    <div className="sea">
+      <div
+        className="water"
+        ref={host}
+        tabIndex={0}
+        role="img"
+        aria-label="A live sea of ships. Arrow keys move around it. The List button shows the same ships as text."
+        onKeyDown={onKey}
+      />
+      <div className="marks" ref={marks} aria-hidden="true">
+        {SCALE_MARKS.slice(1).map((m) => (
+          <div key={m.y} data-y={m.y}><span>{m.label} from home</span></div>
+        ))}
+      </div>
+      <p className="harbour" ref={harbour}>
+        {stats && stats.inHarbour > 0 && <><b>{count(stats.inHarbour)} ships are home,</b> waiting to be collected</>}
+      </p>
+      <p className="caption">{ready ? caption : 'Putting the ships to sea…'}</p>
+
+      <nav className="rail" aria-label="Time until home">
+        <span className="pointer" ref={pointer} aria-hidden="true" />
+        {STOPS.toReversed().map((s) => (
+          <button key={s.y} onClick={() => engine.current?.goTo(s.y)} disabled={!ready}>{s.label}</button>
+        ))}
+      </nav>
+      {!pickedId && (
+        <div className="foot">
+          <button className="whole" onClick={() => engine.current?.toggleWhole()} disabled={!ready}>
+            {whole ? 'Sail closer' : 'See every ship'}
+          </button>
+          {last && (
+            <div className="departures">
+              <button className="last" key={last.id} onClick={() => onShow(last)}>
+                <ShipArt ship={last} />
+                <span><b>{pi(last.amount)}</b> set sail {ago(now() - last.departedAt)}<small>{last.ghost ? 'Locked for over 10 years' : `Home on ${date(last.h)}`}</small></span>
+              </button>
+              <button className="all" onClick={onAll}>All</button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

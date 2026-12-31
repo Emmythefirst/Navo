@@ -1,0 +1,137 @@
+// Navo's own ship drawings: flat shapes in the colours of signal flags.
+export interface Art {
+  w: number;
+  h: number;
+  /** where the water meets the hull, as a share of the height */
+  waterline: number;
+  svg: string;
+}
+
+const LIVE = {
+  sail: '#fbfffd', shade: '#cfe2de', mast: '#0b2b36', ink: '#0b2b36',
+  red: '#e4432f', blue: '#1f4e9c', white: '#fbfffd', foam: '#e9fbf5', skin: '#17404f', belly: '#5f8f9c',
+};
+const GHOST: typeof LIVE = {
+  sail: '#dbeaf4', shade: '#a9c3d6', mast: '#8fabc0', ink: '#7391a8',
+  red: '#8fabc0', blue: '#7f9db3', white: '#c6d9e6', foam: '#a9c3d6', skin: '#7391a8', belly: '#a9c3d6',
+};
+
+type Draw = (p: typeof LIVE) => string;
+const fill = (d: string, c: string) => `<path d="${d}" fill="${c}"/>`;
+const line = (d: string, c: string, w = 2) =>
+  `<path d="${d}" stroke="${c}" stroke-width="${w}" fill="none" stroke-linecap="round"/>`;
+const foam = (x0: number, x1: number, y: number, c: string) => {
+  const step = (x1 - x0) / 5;
+  let d = `M${x0} ${y}`;
+  for (let i = 0; i < 5; i += 1) d += ` q${step / 2} ${i % 2 ? 5 : -4} ${step} 0`;
+  return line(d, c, 3);
+};
+/** A square sail filled by wind blowing towards the bow, on the right. */
+const square = (x: number, y: number, w: number, h: number, p: typeof LIVE) =>
+  fill(`M${x} ${y} h${w} q${w * 0.32} ${h / 2} 0 ${h} h${-w} q${w * 0.26} ${-h / 2} 0 ${-h}z`, p.sail) +
+  fill(`M${x} ${y} h${w * 0.3} q${w * 0.28} ${h / 2} 0 ${h} h${-w * 0.3} q${w * 0.26} ${-h / 2} 0 ${-h}z`, p.shade);
+
+const skiff: Draw = (p) =>
+  line('M36 48 L46 6', p.mast, 2.5) +
+  fill('M46 5 L72 42 L36 45z', p.sail) + fill('M46 5 L50 44 L36 45z', p.shade) +
+  fill('M2 42 Q42 58 86 38 L76 54 Q44 64 14 55z', p.red) +
+  fill('M6 46.5 Q42 60 82 43.5 L79 48.5 Q44 63 10 51z', p.white) +
+  foam(10, 80, 57, p.foam);
+
+const sloop: Draw = (p) =>
+  line('M50 72 V6', p.mast, 3) +
+  fill('M47 10 Q30 40 14 64 L47 66z', p.sail) + fill('M47 10 Q40 42 36 65.4 L47 66z', p.shade) +
+  fill('M54 14 Q80 40 90 64 L54 66z', p.sail) + fill('M54 14 Q60 42 62 65.7 L54 66z', p.shade) +
+  fill('M6 70 H98 Q92 88 78 90 H22 Q10 86 6 70z', p.blue) + fill('M7 74 H96.500 L94.500 78 H9z', p.white) +
+  foam(12, 92, 88, p.foam);
+
+const brig: Draw = (p) =>
+  line('M104 84 L128 70', p.mast, 3) + line('M42 86 V8 M82 86 V4', p.mast, 3.5) +
+  fill('M88 22 L124 70 L94 76z', p.shade) +
+  square(27, 14, 26, 22, p) + square(23, 40, 34, 30, p) + square(67, 10, 27, 23, p) + square(62, 37, 36, 32, p) +
+  fill('M8 76 L26 82 H106 L118 78 Q112 104 96 106 H28 Q12 102 8 76z', p.white) +
+  fill('M10.500 85 H115.500 L114 91 H12z', p.ink) +
+  fill('M15 97 H109 Q104 105 96 106 H28 Q19 104 15 97z', p.red) +
+  foam(16, 110, 104, p.foam);
+
+const galleon: Draw = (p) =>
+  line('M132 102 L162 84', p.mast, 3.500) + line('M38 96 V24 M76 100 V6 M114 100 V16', p.mast, 4) +
+  fill('M120 32 L158 85 L124 92z', p.shade) +
+  fill('M34 34 Q22 60 14 78 L36 80z', p.sail) +
+  square(59, 12, 30, 24, p) + square(54, 40, 40, 40, p) + square(99, 22, 27, 22, p) + square(94, 48, 36, 34, p) +
+  fill('M76 6 L58 10 L76 15z', p.red) +
+  fill('M4 70 H40 L46 90 H120 L128 84 H146 Q140 122 120 126 H36 Q12 122 4 70z', p.red) +
+  fill('M6.500 80 H43 L45 86 H8z M11 104 H143 L141 110 H13z', p.white) +
+  [54, 72, 90, 108].map((x) => `<rect x="${x}" y="95" width="7" height="6" fill="${p.ink}"/>`).join('') +
+  foam(18, 136, 124, p.foam);
+
+const flagship: Draw = (p) =>
+  line('M168 124 L206 100', p.mast, 4) + line('M46 116 V22 M98 120 V4 M148 120 V14', p.mast, 5) +
+  fill('M156 34 L202 101 L160 110z', p.shade) +
+  square(34, 30, 24, 22, p) + square(29, 56, 34, 36, p) +
+  square(81, 10, 32, 22, p) + square(75, 36, 44, 27, p) + square(70, 67, 54, 36, p) +
+  square(132, 20, 30, 21, p) + square(127, 45, 40, 26, p) + square(123, 75, 47, 31, p) +
+  fill('M98 3 L72 9 L98 15z M46 21 L28 26 L46 31z M148 13 L128 18 L148 23z', p.red) +
+  fill('M4 84 H48 L54 108 H156 L164 100 H186 Q180 148 156 154 H46 Q14 150 4 84z', p.blue) +
+  fill('M6.500 96 H51 L53 103 H8.500z M13 126 H179.500 L177 133 H16z', p.white) +
+  [62, 82, 102, 122, 142].map((x) => `<rect x="${x}" y="114" width="9" height="7" fill="${p.white}"/>`).join('') +
+  [18, 32].map((x) => `<rect x="${x}" y="108" width="8" height="8" fill="${p.white}"/>`).join('') +
+  foam(22, 174, 152, p.foam);
+
+const whale: Draw = (p) =>
+  line('M150 34 Q148 14 134 10 M150 34 Q152 12 168 9 M150 34 V8', p.foam, 5) +
+  fill('M30 82 Q22 58 2 52 Q14 40 32 50 Q36 34 54 30 Q56 54 44 82z', p.skin) +
+  fill('M34 98 Q50 44 128 38 Q198 36 214 82 Q216 92 208 98z', p.skin) +
+  fill('M120 98 Q168 92 213 80 Q216 92 208 98z', p.belly) +
+  line('M136 95 Q172 90 208 84', p.skin, 1.500) +
+  `<circle cx="180" cy="70" r="3.500" fill="${p.white}"/>` +
+  foam(16, 218, 98, p.foam);
+
+const SHEETS: [number, number, number, Draw][] = [
+  [88, 64, 57, skiff],
+  [104, 94, 88, sloop],
+  [132, 110, 104, brig],
+  [166, 130, 124, galleon],
+  [210, 158, 152, flagship],
+  [222, 104, 98, whale],
+];
+
+const make = (palette: typeof LIVE) =>
+  SHEETS.map(([w, h, water, draw]): Art => ({
+    w,
+    h,
+    waterline: water / h,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${draw(palette)}</svg>`,
+  }));
+
+export const SHIPS = make(LIVE);
+export const GHOSTS = make(GHOST);
+export const artFor = (c: number, ghost?: number) => (ghost ? GHOSTS : SHIPS)[c]!;
+export const dataUrl = (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`;
+
+/** One stretch of harbour, repeated along the shore. The top edge is the quay wall. */
+export const HARBOUR: Art = (() => {
+  const w = 800;
+  const h = 220;
+  const house = (x: number, bw: number, bh: number, wall: string, roof: string, door: string) => {
+    const y = 118 - bh;
+    let out = `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${wall}"/>`;
+    out += fill(`M${x - 4} ${y} L${x + bw / 2} ${y - 20} L${x + bw + 4} ${y}z`, roof);
+    out += `<rect x="${x + bw / 2 - 7}" y="96" width="14" height="22" fill="${door}"/>`;
+    for (let i = 10; i < bw - 12; i += 20) out += `<rect x="${x + i}" y="${y + 9}" width="9" height="10" fill="${door}"/>`;
+    return out;
+  };
+  const crane = (x: number) =>
+    line(`M${x} 118 V38 M${x} 44 L${x + 58} 26 M${x} 38 L${x + 30} 34 M${x + 54} 27 V58`, '#e4432f', 4);
+  const pier = (x: number) => `<rect x="${x}" y="0" width="16" height="34" fill="#8d6b52"/>`;
+  return {
+    w,
+    h,
+    waterline: 0,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
+<rect y="26" width="${w}" height="${h - 26}" fill="#c9d6cf"/><rect y="26" width="${w}" height="9" fill="#f1f7f3"/>
+<rect y="35" width="${w}" height="13" fill="#8fa7a3"/>
+<g transform="translate(0 40)">${house(24, 66, 40, '#fbfffd', '#1f4e9c', '#0b2b36')}${house(104, 88, 54, '#e4432f', '#0b2b36', '#fbfffd')}${house(206, 54, 34, '#a9d6cb', '#e4432f', '#0b2b36')}${crane(300)}${house(388, 96, 46, '#1f4e9c', '#0b2b36', '#fbfffd')}${house(498, 60, 58, '#fbfffd', '#e4432f', '#0b2b36')}${house(572, 72, 36, '#a9d6cb', '#1f4e9c', '#0b2b36')}${crane(676)}${house(738, 46, 44, '#e4432f', '#fbfffd', '#0b2b36')}</g>
+<rect y="158" width="${w}" height="${h - 158}" fill="#7f9c90"/>${pier(150)}${pier(350)}${pier(550)}${pier(750)}</svg>`,
+  };
+})();
