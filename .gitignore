@@ -13,3 +13,8 @@ validation-key.txt
 node_modules/
 dist/
 *.log
+
+# Planning notes, kept on this computer
+CLAUDE.md
+docs/BRIEFING.md
+docs/QUESTIONS-FOR-PI.md
