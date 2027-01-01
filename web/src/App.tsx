@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { ShipDetail } from '../../shared/api.ts';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import type { OwnShip, ShipDetail } from '../../shared/api.ts';
 import { ListScreen } from './ListScreen.tsx';
+import { MeScreen } from './MeScreen.tsx';
 import { SeaScreen } from './SeaScreen.tsx';
 import { ShipPanel } from './ShipPanel.tsx';
 import { count, span } from './format.ts';
 import { getShip, live, now } from './live.ts';
+import { captain } from './me.ts';
 
 function hasWebGL() {
   try {
@@ -16,23 +18,29 @@ function hasWebGL() {
 }
 const canDraw = hasWebGL();
 
-export type Picked = { id: string; ship: ShipDetail | null; failed: boolean };
+export type Picked = { id: string; ship: ShipDetail | OwnShip | null; failed: boolean };
 
 export function App() {
   const { stats, recent, home, connected } = useSyncExternalStore(live.subscribe, () => live.state);
-  const [screen, setScreen] = useState<'sea' | 'list'>(canDraw ? 'sea' : 'list');
+  const [screen, setScreen] = useState<'sea' | 'list' | 'me'>(canDraw ? 'sea' : 'list');
   const [drawable, setDrawable] = useState(canDraw);
   const [picked, setPicked] = useState<Picked | null>(null);
   /** a ship the sea should sail to */
-  const [target, setTarget] = useState<ShipDetail | null>(null);
+  const [target, setTarget] = useState<ShipDetail | OwnShip | null>(null);
+  const { me } = useSyncExternalStore(captain.subscribe, () => captain.state);
+  const mine = useMemo(() => me?.ships.filter((s) => s.status === 'at-sea') ?? [], [me]);
 
-  const pick = useCallback((id: string | null) => setPicked(id ? { id, ship: null, failed: false } : null), []);
+  const pick = useCallback((id: string | null) => setPicked(id ? { id, ship: mine.find((s) => s.id === id) ?? null, failed: false } : null), [mine]);
   const close = useCallback(() => setPicked(null), []);
-  const show = useCallback((ship: ShipDetail) => {
+  const show = useCallback((ship: ShipDetail | OwnShip) => {
     setPicked({ id: ship.id, ship, failed: false });
     setTarget(ship);
-    setScreen('sea');
-  }, []);
+    setScreen(drawable ? 'sea' : 'list');
+  }, [drawable]);
+  const open = (next: 'sea' | 'me') => {
+    setPicked(null);
+    setScreen(next === 'me' ? 'me' : drawable ? 'sea' : 'list');
+  };
 
   const pickedId = picked?.id;
   const needsShip = !!picked && !picked.ship && !picked.failed;
@@ -54,19 +62,19 @@ export function App() {
       <header className="top">
         <div className="bar">
           <h1>Navo</h1>
-          {drawable && (
+          {drawable && screen !== 'me' && (
             <div className="switch" role="group" aria-label="How to show the ships">
               <button aria-pressed={screen === 'sea'} onClick={() => setScreen('sea')}>Sea</button>
               <button aria-pressed={screen === 'list'} onClick={() => setScreen('list')}>List</button>
             </div>
           )}
         </div>
-        <dl className="numbers">
+        {screen !== 'me' && <dl className="numbers">
           <div className="big"><dd>{stats ? count(stats.shipsAtSea) : '–'}</dd><dt>ships at sea</dt></div>
           <div className="big"><dd>{stats ? count(stats.piAtSea) : '–'}</dd><dt>Pi at sea</dt></div>
           <div><dd>{stats ? count(stats.leftToday) : '–'}</dd><dt>set sail in last 24h</dt></div>
           <div><dd>{stats ? count(stats.homeToday) : '–'}</dd><dt>home in next 24h</dt></div>
-        </dl>
+        </dl>}
         {!connected ? (
           <p className="notice" role="status">No connection. Showing the last ships we saw.</p>
         ) : stats && !stats.ready ? (
@@ -77,13 +85,16 @@ export function App() {
       </header>
 
       <main>
-        {screen === 'sea' ? (
+        {screen === 'me' ? (
+          <MeScreen onSea={show} />
+        ) : screen === 'sea' ? (
           <SeaScreen
             stats={stats}
             recent={recent}
             home={home}
             pickedId={pickedId ?? null}
             target={target}
+            mine={mine}
             onArrived={() => setTarget(null)}
             onPick={pick}
             onShow={show}
@@ -98,7 +109,16 @@ export function App() {
         )}
       </main>
 
-      {picked && <ShipPanel picked={picked} onClose={close} onRetry={() => pick(picked.id)} />}
+      {picked && <ShipPanel picked={picked} onClose={close} onRetry={() => pick(picked.id)} onFind={me ? null : () => open('me')} />}
+
+      <nav className="tabs" aria-label="Screens">
+        <button aria-current={screen !== 'me' ? 'page' : undefined} onClick={() => open('sea')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9q2.500-3 5 0t5 0 5 0 5 0M2 16q2.500-3 5 0t5 0 5 0 5 0" /></svg>Sea
+        </button>
+        <button aria-current={screen === 'me' ? 'page' : undefined} onClick={() => open('me')}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M12 4 6 13h6M4 16h16q-2 5-5 5H9q-3 0-5-5z" /></svg>Me
+        </button>
+      </nav>
     </div>
   );
 }

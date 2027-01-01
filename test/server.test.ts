@@ -1,11 +1,13 @@
 // Needs the local test database: see "Run it" in README.md.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
-import type { ShipDetail } from '../shared/api.ts';
+import type { Me, ShipDetail } from '../shared/api.ts';
 import { LiveFeed, buildApp } from '../server/app.ts';
+import { Captains } from '../server/captains.ts';
 import { Store } from '../server/db.ts';
 import { Fleet } from '../server/fleet.ts';
-import type { LedgerShip, ReadPage } from '../server/ledger.ts';
+import type { LedgerShip, PastVoyage, ReadPage } from '../server/ledger.ts';
+import { NotSignedIn, type PiWallets } from '../server/pi.ts';
 import { Reader } from '../server/reader.ts';
 
 const store = new Store(process.env.TEST_DATABASE_URL ?? 'postgres://navo:navo@127.0.0.1:5433/navo_test');
@@ -13,6 +15,10 @@ const now = () => Math.floor(Date.now() / 1000);
 
 let ledger: LedgerShip[] = [];
 let failAt = -1;
+/** Who each pretend Pi sign-in token belongs to. */
+let people: Record<string, { uid: string; username: string } & PiWallets> = {};
+let past: PastVoyage[] = [];
+const person = (uid: string, username: string, ...addresses: string[]) => ({ uid, username, addresses, access: 'granted' as const });
 const PAGE = 2;
 /** A small pretend ledger. The cursor is the ledger id of the last ship read. */
 const readPage: ReadPage = async (cursor) => {
@@ -34,14 +40,31 @@ function setup() {
   const fleet = new Fleet();
   const announced: ShipDetail[] = [];
   const reader = new Reader({ store, fleet, readPage, pageGapMs: 0, onLeft: (s) => announced.push(s) });
-  return { fleet, announced, reader };
+  const captains = new Captains({
+    store,
+    fleet,
+    pi: {
+      user: async (token) => {
+        if (!people[token]) throw new NotSignedIn('no');
+        return people[token];
+      },
+      wallets: async (token) => people[token]!,
+    },
+    ledger: {
+      stakesOf: async (w) => ledger.filter((s) => s.wallet === w),
+      pastVoyages: async (w) => past.filter((s) => s.wallet === w),
+    },
+  });
+  return { fleet, announced, reader, captains };
 }
 
 before(() => store.migrate());
 beforeEach(async () => {
   ledger = [];
   failAt = -1;
-  await store.pool.query('truncate ships, reader_state');
+  people = {};
+  past = [];
+  await store.pool.query('truncate ships, reader_state, captains, wallets, sessions cascade');
 });
 after(() => store.close());
 
@@ -111,7 +134,7 @@ test('a sweep that fails marks nothing', async () => {
 });
 
 test('nothing public ever carries a wallet or a ledger id', async () => {
-  const { fleet, reader } = setup();
+  const { fleet, reader, captains } = setup();
   ledger = [
     stake(1),
     stake(2, { homeAt: 9_000_000_000_000 }),
@@ -119,7 +142,7 @@ test('nothing public ever carries a wallet or a ledger id', async () => {
     stake(4, { homeAt: now() - 5, departedAt: now() - 90_000 }),
   ];
   await reader.catchUp();
-  const app = await buildApp({ store, fleet, reader, feed: new LiveFeed() });
+  const app = await buildApp({ store, fleet, reader, captains, feed: new LiveFeed() });
   const get = async (url: string) => {
     const res = await app.inject(url);
     assert.equal(res.statusCode, 200, url);
@@ -170,4 +193,155 @@ test('the list pages through every ship once, soonest home first', async () => {
   } while (after);
   assert.equal(new Set(seen.map((s) => s.id)).size, 95);
   assert.ok(seen.every((s, i) => i === 0 || s.h >= seen[i - 1]!.h));
+});
+
+// ---- claiming ----
+
+const MAY = Date.UTC(2031, 4, 17, 13, 45, 12) / 1000; // a home time that is easy to spot
+const JULY = Date.UTC(2026, 6, 9, 8, 3, 21) / 1000;
+
+async function claimed(names: { show?: boolean } = {}) {
+  const parts = setup();
+  ledger = [
+    stake(1, { wallet: 'GMINE', amount: '1234.5670000', departedAt: JULY, homeAt: MAY }),
+    stake(2, { wallet: 'GMINE', amount: '50.0000000', departedAt: now() - 90_000, homeAt: now() - 4000 }),
+    stake(3, { wallet: 'GOTHER' }),
+  ];
+  await parts.reader.catchUp();
+  people.token = person('uid-1', 'ada', 'GMINE');
+  const before = parts.fleet.page('home', null, 40).ships;
+  const signedIn = await parts.captains.signIn('token');
+  await parts.captains.settled();
+  const app = await buildApp({ store, fleet: parts.fleet, reader: parts.reader, captains: parts.captains, feed: new LiveFeed() });
+  const as = { authorization: `Bearer ${signedIn.session}` };
+  if (names.show) await app.inject({ method: 'PATCH', url: '/api/me', headers: as, payload: { showName: true } });
+  return { ...parts, app, as, before, me: signedIn.me };
+}
+
+async function everythingPublic(app: Awaited<ReturnType<typeof buildApp>>, fleet: Fleet) {
+  const urls = ['/api/recent', '/api/ships?order=left', '/api/ships?order=home'];
+  for (const s of fleet.page('home', null, 40).ships) urls.push(`/api/ships/${s.id}`);
+  for (let col = 0; col < 5; col += 1) for (let row = 0; row < 37; row += 1) urls.push(`/api/sea/tiles/${col}/${row}`);
+  return (await Promise.all(urls.map(async (u) => (await app.inject(u)).body))).join('\n');
+}
+
+test('a captain sees their own ships exactly, and nobody else\'s', async () => {
+  const { me, app } = await claimed();
+  assert.equal(me.username, 'ada');
+  assert.deepEqual(me.ships.map((s) => [s.amount, s.status]), [['50', 'home'], ['1234.567', 'at-sea']]);
+  assert.equal(me.ships[1]!.h, MAY);
+  assert.deepEqual(me.wallets, ['GMIN...MINE']);
+  await app.close();
+});
+
+test('once claimed, a ship shows class and month only, everywhere', async () => {
+  const { app, fleet } = await claimed({ show: true });
+  const all = await everythingPublic(app, fleet);
+  for (const secret of ['1234', '1235', String(MAY), String(JULY), 'GMINE', 'GMIN...']) assert.ok(!all.includes(secret), `${secret} leaked`);
+  const ship = fleet.page('home', null, 40).ships.find((s) => s.claimed && s.c === 3)!;
+  assert.equal(ship.amount, null);
+  assert.equal(ship.captain, 'ada');
+  assert.equal(ship.departedAt, Date.UTC(2026, 6) / 1000);
+  assert.ok(ship.h >= Date.UTC(2031, 5) / 1000 - 1 && ship.h < Date.UTC(2031, 5, 3) / 1000, 'sits just after the month it comes home in');
+  await app.close();
+});
+
+test('claiming gives a ship a new id, so an old sighting leads nowhere', async () => {
+  const { app, before, me } = await claimed();
+  const old = before.find((s) => s.amount === '1234.567')!;
+  assert.ok(!me.ships.some((s) => s.id === old.id));
+  assert.equal((await app.inject(`/api/ships/${old.id}`)).statusCode, 404);
+  await app.close();
+});
+
+test('a captain stays unnamed until they choose otherwise, and can change their mind', async () => {
+  const { app, as, fleet } = await claimed();
+  assert.ok(!(await everythingPublic(app, fleet)).includes('ada'));
+  await app.inject({ method: 'PATCH', url: '/api/me', headers: as, payload: { showName: true } });
+  assert.ok((await everythingPublic(app, fleet)).includes('"captain":"ada"'));
+  await app.inject({ method: 'PATCH', url: '/api/me', headers: as, payload: { showName: false } });
+  assert.ok(!(await everythingPublic(app, fleet)).includes('ada'));
+  await app.close();
+});
+
+test('a claimed wallet\'s next stake is not announced and is theirs at once', async () => {
+  const { app, as, reader, announced, fleet } = await claimed();
+  ledger.push(stake(4, { wallet: 'GMINE', amount: '77.0000000' }), stake(5, { wallet: 'GOTHER' }));
+  await reader.catchUp();
+  assert.deepEqual(announced.map((s) => s.amount), ['50.5']);
+  const me = (await app.inject({ url: '/api/me', headers: as })).json<Me>();
+  assert.ok(me.ships.some((s) => s.amount === '77'));
+  assert.ok(!(await everythingPublic(app, fleet)).includes('"77"'));
+  await app.close();
+});
+
+test('claimed ships are never announced as home', async () => {
+  const { app, fleet } = await claimed();
+  assert.equal(fleet.cameHome(0, 1e12).filter((s) => s.c === 3).length, 0);
+  await app.close();
+});
+
+test('forgetting a captain removes every trace and gives their ships new ids', async () => {
+  const { app, as, me, fleet } = await claimed({ show: true });
+  assert.equal((await app.inject({ method: 'DELETE', url: '/api/me', headers: as })).statusCode, 204);
+  assert.equal((await app.inject({ url: '/api/me', headers: as })).statusCode, 401);
+  for (const table of ['captains', 'wallets', 'sessions']) {
+    assert.equal((await store.pool.query(`select count(*) as n from ${table}`)).rows[0].n, 0, table);
+  }
+  assert.ok(!(await everythingPublic(app, fleet)).includes('ada'));
+  for (const s of me.ships) assert.equal((await app.inject(`/api/ships/${s.id}`)).statusCode, 404);
+  assert.equal(fleet.size, 3);
+  await app.close();
+});
+
+test('the ledger is asked on the spot: a stake collected a minute ago is not called waiting', async () => {
+  const { captains, reader } = setup();
+  ledger = [stake(1, { wallet: 'GMINE', departedAt: now() - 90_000, homeAt: now() - 4000 })];
+  await reader.catchUp();
+  ledger = [];
+  people.token = person('uid-1', 'ada', 'GMINE');
+  const { me } = await captains.signIn('token');
+  assert.equal(me.ships[0]!.status, 'collected');
+});
+
+test('voyages from before we were watching are found, with the day each was collected', async () => {
+  const { captains } = setup();
+  past = [{ ...stake(9, { wallet: 'GMINE', departedAt: JULY, homeAt: JULY + 86_400 }), collectedAt: JULY + 90_000 }];
+  people.token = person('uid-1', 'ada', 'GMINE');
+  const { session } = await captains.signIn('token');
+  await captains.settled();
+  const me = (await captains.me((await captains.whoIs(session))!))!;
+  assert.equal(me.historyRead, true);
+  assert.deepEqual(me.ships.map((s) => [s.status, s.collectedAt]), [['collected', JULY + 90_000]]);
+});
+
+test('the same person under a new Pi uid is still the same captain', async () => {
+  const { captains } = await claimed({ show: true });
+  people.again = person('uid-2', 'ada', 'GMINE');
+  const { me } = await captains.signIn('again');
+  assert.equal(me.showName, true);
+  assert.equal(me.ships.length, 2);
+  assert.equal((await store.pool.query('select count(*) as n from captains')).rows[0].n, 1);
+});
+
+test('a wallet proved by someone else moves to them, without the old name', async () => {
+  const { captains, fleet, app, as } = await claimed({ show: true });
+  people.bob = person('uid-3', 'bob', 'GMINE');
+  const { me } = await captains.signIn('bob');
+  assert.equal(me.ships.length, 2);
+  assert.equal((await app.inject({ url: '/api/me', headers: as })).json<Me>().ships.length, 0);
+  assert.ok(!(await everythingPublic(app, fleet)).includes('ada'));
+  await app.close();
+});
+
+test('no wallet from Pi is explained, and a bad token or session gets nowhere', async () => {
+  const { captains, fleet, reader } = setup();
+  people.token = { uid: 'uid-1', username: 'ada', addresses: [], access: 'app-not-approved' };
+  assert.equal((await captains.signIn('token')).me.walletAccess, 'app-not-approved');
+  const app = await buildApp({ store, fleet, reader, captains, feed: new LiveFeed() });
+  assert.equal((await app.inject({ method: 'POST', url: '/api/sign-in', payload: { accessToken: 'made-up' } })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/sign-in', payload: {} })).statusCode, 400);
+  assert.equal((await app.inject('/api/me')).statusCode, 401);
+  assert.equal((await app.inject({ url: '/api/me', headers: { authorization: `Bearer ${'x'.repeat(43)}` } })).statusCode, 401);
+  await app.close();
 });

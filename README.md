@@ -9,8 +9,9 @@ Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real 
 - The live sea: every stake at sea, new ones arriving seconds after they reach the ledger, no sign-in needed
 - Homecomings: a ship sails in and docks at the moment its lock ends
 - The same ships as a plain list, for screen readers and phones without WebGL
+- Find your ship: sign in with Pi to see your own stakes, past voyages and any Pi waiting to be collected
 
-Claiming a ship, "your Pi is home", the flag payment and islands come next.
+The flag payment and islands come next.
 
 ## Run it
 
@@ -44,5 +45,6 @@ Pi ledger -> reader -> PostgreSQL -> API and live updates -> app
 
 - `server/reader.ts` asks the ledger for new stakes every 5 seconds. Every 6 hours it walks the whole ledger to find stakes that have been collected, because those vanish without notice.
 - `server/fleet.ts` turns a stored stake into what the public may see. Wallet addresses and ledger ids never leave the server; each ship gets a random id of its own.
+- `server/captains.ts` proves which ships are whose. The server asks Pi which wallets belong to a sign-in; it never trusts an address sent by the phone. A claimed ship shows only its class and month in public, under a new id.
 - `shared/world.ts` is the map: how time until home becomes distance from the harbour.
 - `web/src/sea/engine.ts` draws the sea with PixiJS.

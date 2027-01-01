@@ -1,35 +1,39 @@
 import { useEffect, useRef } from 'react';
-import type { ShipDetail } from '../../shared/api.ts';
+import type { OwnShip, ShipDetail } from '../../shared/api.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
 import type { Picked } from './App.tsx';
 import { ShipArt } from './ShipArt.tsx';
-import { date, pi, span } from './format.ts';
+import { date, homeMonth, month, pi, span, title } from './format.ts';
 import { now } from './live.ts';
 
-function headline(ship: ShipDetail, t: number) {
+const isOwn = (ship: ShipDetail | OwnShip): ship is OwnShip => 'collectedAt' in ship;
+
+function headline(ship: ShipDetail | OwnShip, t: number) {
+  if (ship.claimed && !isOwn(ship) && !ship.ghost) return ship.h <= t ? 'Home' : `Home in ${homeMonth(ship.h)}`;
   if (ship.status === 'collected') return 'Home, and its Pi has been collected';
   if (ship.h <= t) return 'Home. Only its owner can collect the Pi';
   if (ship.ghost) return ship.h - t > 100 * YEAR ? 'Locked for more than 100 years' : `Locked for ${span(ship.h - ship.departedAt)}`;
   return `Home in ${span(ship.h - t)}`;
 }
 
-function Voyage({ ship }: { ship: ShipDetail }) {
+function Voyage({ ship }: { ship: ShipDetail | OwnShip }) {
   const t = now();
   const far = ship.h - ship.departedAt > 100 * YEAR;
+  const vague = ship.claimed && !isOwn(ship);
   const done = Math.min(1, Math.max(0, (t - ship.departedAt) / (ship.h - ship.departedAt || 1)));
   return (
     <>
       <p className="when">{headline(ship, t)}</p>
       <div className="track" aria-hidden="true"><i style={{ width: `${done * 100}%` }} /></div>
       <dl className="dates">
-        <div><dt>Set sail</dt><dd>{date(ship.departedAt)}</dd></div>
-        <div><dt>Comes home</dt><dd>{far ? 'Not in our lifetime' : date(ship.h)}</dd></div>
+        <div><dt>Set sail</dt><dd>{vague ? month(ship.departedAt) : date(ship.departedAt)}</dd></div>
+        <div><dt>Comes home</dt><dd>{far ? 'Not in our lifetime' : vague ? homeMonth(ship.h) : date(ship.h)}</dd></div>
       </dl>
     </>
   );
 }
 
-export function ShipPanel({ picked, onClose, onRetry }: { picked: Picked; onClose: () => void; onRetry: () => void }) {
+export function ShipPanel({ picked, onClose, onRetry, onFind }: { picked: Picked; onClose: () => void; onRetry: () => void; onFind: (() => void) | null }) {
   const { ship, failed } = picked;
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -53,12 +57,18 @@ export function ShipPanel({ picked, onClose, onRetry }: { picked: Picked; onClos
           <div className="who">
             <ShipArt ship={ship} />
             <div>
-              <h2>{pi(ship.amount)}</h2>
-              <p>{ship.ghost ? 'Ghost ' : ''}{ship.ghost ? SHIP_CLASSES[ship.c]!.toLowerCase() : SHIP_CLASSES[ship.c]}. Captain unknown.</p>
+              <h2>{isOwn(ship) ? pi(ship.amount) : title(ship)}</h2>
+              <p>
+                {isOwn(ship) || !ship.claimed ? `${ship.ghost ? `Ghost ${SHIP_CLASSES[ship.c]!.toLowerCase()}` : SHIP_CLASSES[ship.c]}. ` : ''}
+                {isOwn(ship) ? 'Yours.' : ship.captain ? `Captain ${ship.captain}` : ship.claimed ? 'Its captain prefers not to be named.' : 'Captain unknown.'}
+              </p>
             </div>
           </div>
           <Voyage ship={ship} />
-          <p className="source">Read from Pi's public ledger.</p>
+          <p className="source">
+            {ship.claimed && !isOwn(ship) ? "Read from Pi's public ledger. Claimed ships show only their class and month." : "Read from Pi's public ledger."}
+            {!ship.claimed && onFind && <> <button className="link" onClick={onFind}>Is it yours?</button></>}
+          </p>
         </>
       ) : failed ? (
         <p className="when">This ship's details did not load. <button className="link" onClick={onRetry}>Try again</button></p>

@@ -78,7 +78,8 @@ export class Reader {
         cursor = page.cursor;
         const fresh = fleet.add(await store.saveShips(page.ships, seconds(), cursor));
         if (this.ready) {
-          for (const ship of fresh) if (ship.departedAt > seconds() - NEWS_AGE) onLeft(ship);
+          // A claimed wallet's new stake joins quietly: announcing it would give away the exact moment.
+          for (const ship of fresh) if (!ship.claimed && ship.departedAt > seconds() - NEWS_AGE) onLeft(ship);
         }
       }
       if (!page.more) break;

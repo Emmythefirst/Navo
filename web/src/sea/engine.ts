@@ -4,7 +4,7 @@ import type { Homecoming, SeaShip, ShipDetail } from '../../../shared/api.ts';
 import { unpackOverview } from '../../../shared/overview.ts';
 import { TILE, WORLD_H, WORLD_W, secondsToY } from '../../../shared/world.ts';
 import { type Art, GHOSTS, HARBOUR, SHIPS, WHALE_BELOW, dataUrl } from '../art.ts';
-import { ago, pi, span } from '../format.ts';
+import { ago, span, title } from '../format.ts';
 import { getJson, now } from '../live.ts';
 import { LightField } from './lights.ts';
 
@@ -39,6 +39,8 @@ interface Afloat {
   sprite: Sprite | null;
   /** whales only: the shape below the water and the ring it makes when it breaks the surface */
   below?: { shadow: Sprite; ripple: Sprite };
+  /** belongs to the person looking */
+  mine?: { label: Text | null };
 }
 interface Docking {
   home: Homecoming;
@@ -173,7 +175,7 @@ export class SeaEngine {
   private view: View = { x: WORLD_W / 2, y: 0, zoom: START_ZOOM };
   private readonly world = new Container();
   private readonly fleet = new Container();
-  private readonly ring = new Graphics();
+  private readonly ring = new Sprite();
   private readonly lights = new LightField();
   private waves!: TilingSprite;
   private live: Texture[] = [];
@@ -274,7 +276,8 @@ export class SeaEngine {
       t.position.set(x + HARBOUR.w / 2, -13);
       quay.addChild(s, t);
     }
-    this.ring.ellipse(0, 0, 1, 0.42).stroke({ color: '#ffffff', width: 0.09 });
+    this.ring.texture = this.ripple;
+    this.ring.anchor.set(0.5);
     this.ring.visible = false;
     this.fleet.sortableChildren = true;
     const back = new Container();
@@ -343,6 +346,25 @@ export class SeaEngine {
     // A little above the middle, to stay clear of the panel.
     this.flyTo({ x: ship.x, zoom, y: secondsToY(ship.h - now()) - (this.h * 0.62) / zoom });
     this.add([ship]);
+  }
+
+  /** The captain's own ships, at their exact places, each with a label. */
+  setMine(ships: SeaShip[]) {
+    const ids = new Set(ships.map((s) => s.id));
+    for (const [id, a] of this.afloat) {
+      if (!a.mine || ids.has(id)) continue;
+      this.release(a);
+      this.afloat.delete(id);
+    }
+    for (const ship of ships) {
+      const old = this.afloat.get(ship.id);
+      if (old?.mine) {
+        old.ship = ship;
+        continue;
+      }
+      if (old) this.release(old);
+      this.afloat.set(ship.id, { ship, y: secondsToY(ship.h - now()), phase: phaseOf(ship.id), sprite: null, mine: { label: null } });
+    }
   }
 
   select(id: string | null) {
@@ -511,6 +533,10 @@ export class SeaEngine {
     if (!a.sprite) return;
     a.sprite.removeFromParent();
     a.sprite.visible = true;
+    if (a.mine) {
+      a.mine.label?.destroy();
+      a.mine.label = null;
+    }
     a.below?.shadow.destroy();
     a.below?.ripple.destroy();
     delete a.below;
@@ -524,7 +550,7 @@ export class SeaEngine {
     const ship = this.queue.shift()!;
     const sprite = this.pool.pop() ?? new Sprite();
     this.dress(sprite, ship);
-    const label = labelFor(pi(ship.amount));
+    const label = labelFor(title(ship));
     // Use both halves of the water in turn, so two launches never sit on each other.
     // Ships come home on the left, so while one does, others leave on the right.
     this.side = this.dockings.length ? 1 : -this.side;
@@ -656,7 +682,7 @@ export class SeaEngine {
       l.sprite.setSize(w, (w * SHIPS[l.ship.c]!.h) / SHIPS[l.ship.c]!.w);
       l.sprite.alpha = fade;
       l.label.alpha = fade;
-      l.label.text = `${pi(l.ship.amount)}\nset sail ${ago(now() - l.ship.departedAt)}`;
+      l.label.text = `${title(l.ship)}\nset sail ${ago(now() - l.ship.departedAt)}`;
       l.label.scale.set(1 / this.view.zoom);
       l.label.position.set(l.x, -l.y + 6 / this.view.zoom);
       l.label.zIndex = 1e6;
@@ -705,6 +731,11 @@ export class SeaEngine {
         a.sprite = this.pool.pop() ?? new Sprite();
         this.dress(a.sprite, a.ship);
         this.fleet.addChild(a.sprite);
+        if (a.mine) {
+          a.mine.label = labelFor('Yours');
+          a.mine.label.anchor.y = 1;
+          this.fleet.addChild(a.mine.label);
+        }
         if (a.ship.c === 5) {
           const below = { shadow: new Sprite(this.whaleBelow), ripple: new Sprite(this.ripple) };
           below.shadow.anchor.set(0.5);
@@ -743,7 +774,7 @@ export class SeaEngine {
       if (keep.has(key)) continue;
       for (const id of tile.ids) {
         const a = this.afloat.get(id);
-        if (a && id !== this.selected) {
+        if (a && !a.mine && id !== this.selected) {
           this.release(a);
           this.afloat.delete(id);
         }
@@ -821,6 +852,7 @@ export class SeaEngine {
     this.ring.visible = false;
     const leaving = this.launches.find((l) => l.ship.id === this.selected);
     if (leaving) this.circle(leaving.sprite, shipWidth(leaving.ship.s));
+    const chosen = this.selected ? this.afloat.get(this.selected) : null;
     const splashes: { x: number; y: number; age: number; strength: number }[] = [];
     if (!this.o.still) {
       for (const a of this.afloat.values()) {
@@ -859,8 +891,23 @@ export class SeaEngine {
         const gap = Math.hypot(a.ship.x - d.x, a.y - d.y - 18) / (90 / this.view.zoom + w * 0.4);
         clear = Math.min(clear, 1 - (1 - ease((gap - 0.6) * 2)) * 0.85 * d.sprite.alpha);
       }
+      // The same for a ship someone has picked out.
+      if (chosen && a !== chosen) {
+        const gap = Math.hypot(a.ship.x - chosen.ship.x, (a.y - chosen.y) * 1.2) / (70 / this.view.zoom + (w + shipWidth(chosen.ship.s)) * 0.5);
+        clear = Math.min(clear, 1 - (1 - ease((gap - 0.7) * 2)) * 0.75);
+      }
       sprite.alpha = clear;
       if (a.below) this.breathe(a, sprite, w, sx, heading);
+      if (a.mine?.label) {
+        // Always in front, and never too small to find.
+        const k = Math.max(1, 40 / this.view.zoom / w);
+        sprite.scale.x *= k;
+        sprite.scale.y *= k;
+        sprite.zIndex = 9e4 - a.y;
+        a.mine.label.scale.set(1 / this.view.zoom);
+        a.mine.label.position.set(sprite.x, sprite.y - (w * k * art.h * art.waterline) / art.w - 3 / this.view.zoom);
+        a.mine.label.zIndex = 1e6;
+      }
       if (a.ship.id === this.selected) this.circle(sprite, w);
     }
   }
@@ -887,7 +934,8 @@ export class SeaEngine {
   private circle(sprite: Sprite, width: number) {
     this.ring.visible = true;
     this.ring.position.set(sprite.x, sprite.y);
-    this.ring.scale.set(width * 0.72);
+    const w = Math.max(width * 1.5, 64 / this.view.zoom);
+    this.ring.setSize(w, w * 0.43);
   }
 
   private report() {

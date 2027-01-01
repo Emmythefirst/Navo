@@ -9,12 +9,17 @@ export interface SeaShip {
   /** home time, epoch seconds */
   h: number;
   ghost?: 1;
+  /** Someone has proved this ship is theirs, so its amount and exact dates are private. */
+  claimed?: 1;
 }
 
 export interface ShipDetail extends SeaShip {
-  /** Text, because the ledger has 7 decimal places. */
-  amount: string;
+  /** Text, because the ledger has 7 decimal places. Null once claimed. */
+  amount: string | null;
+  /** For a claimed ship only the month is true. The same goes for `h`. */
   departedAt: number;
+  /** The captain's username, if they chose to show it. */
+  captain?: string;
   status: 'at-sea' | 'home' | 'collected';
 }
 
@@ -56,4 +61,30 @@ export interface LiveSnapshot {
 export interface ShipPage {
   ships: ShipDetail[];
   next: string | null;
+}
+
+/** A ship as its own captain sees it: exact. */
+export interface OwnShip extends SeaShip {
+  amount: string;
+  departedAt: number;
+  status: 'at-sea' | 'home' | 'collected';
+  /** epoch seconds, or null if not collected */
+  collectedAt: number | null;
+}
+
+export interface Me {
+  username: string;
+  showName: boolean;
+  /** shortened, such as GABC...WXYZ */
+  wallets: string[];
+  /** Why there are no wallets, if Pi would not give us any. */
+  walletAccess: 'granted' | 'no-permission' | 'app-not-approved' | 'none-found';
+  ships: OwnShip[];
+  /** false while older voyages are still being read from the ledger */
+  historyRead: boolean;
+}
+
+export interface SignedIn {
+  session: string;
+  me: Me;
 }

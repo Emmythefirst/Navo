@@ -1,5 +1,5 @@
-import { TILE, WORLD_W, classOf, isGhost, secondsToY, sizeOf } from '../shared/world.ts';
-import type { Homecoming, SeaShip, ShipDetail, ShipPage, Stats } from '../shared/api.ts';
+import { TILE, WORLD_W, YEAR, classOf, isGhost, secondsToY, sizeOf } from '../shared/world.ts';
+import type { Homecoming, OwnShip, SeaShip, ShipDetail, ShipPage, Stats } from '../shared/api.ts';
 import type { ShipRow } from './db.ts';
 
 const EDGE = 60;
@@ -14,11 +14,52 @@ export function laneOf(id: string): number {
 
 const trimAmount = (amount: string) => (amount.includes('.') ? amount.replace(/\.?0+$/, '') : amount);
 
+const statusOf = (collectedAt: number | null, homeAt: number, now: number) =>
+  collectedAt ? ('collected' as const) : homeAt <= now ? ('home' as const) : ('at-sea' as const);
+
+const LAST_DATE = Date.UTC(9999, 0) / 1000;
+/** The middle of each class, so a claimed ship's drawn size gives away no more than its class. */
+const CLASS_SIZE = [4, 15, 25, 35, 45, 55];
+
+const monthStart = (t: number, add = 0) => {
+  const d = new Date(t * 1000);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + add) / 1000;
+};
 /**
- * The only place a stored ship becomes public. When claiming arrives, a claimed ship must lose
- * its exact amount and dates here, and its place on the sea with them.
+ * Where a claimed ship sits in public: always just after the month it comes home in, never before
+ * the true day. The two spare days only stop claimed ships from standing in a row.
+ */
+function coarseHome(homeAt: number, id: string) {
+  if (homeAt > LAST_DATE) return Math.ceil(homeAt / (100 * YEAR)) * 100 * YEAR;
+  return monthStart(homeAt, 1) - 1 + (laneOf(id) % (2 * 86_400));
+}
+
+/**
+ * The only place a stored ship becomes public. An exact amount and date are enough to find a stake
+ * on the ledger, and its wallet with it. So once a ship has a captain it shows class and month only.
  */
 export function publish(row: ShipRow, now = Date.now() / 1000): ShipDetail {
+  const pi = Number(row.amount);
+  const claimed = row.captain_id !== null;
+  const c = classOf(pi);
+  const h = claimed ? coarseHome(row.home_at, row.public_id) : row.home_at;
+  return {
+    id: row.public_id,
+    x: laneOf(row.public_id),
+    c,
+    s: claimed ? CLASS_SIZE[c]! : sizeOf(pi),
+    h,
+    ...(isGhost(row.departed_at, row.home_at) ? { ghost: 1 as const } : {}),
+    ...(claimed ? { claimed: 1 as const } : {}),
+    ...(claimed && row.captain ? { captain: row.captain } : {}),
+    amount: claimed ? null : trimAmount(row.amount),
+    departedAt: claimed ? monthStart(row.departed_at) : row.departed_at,
+    status: statusOf(claimed ? null : row.collected_at, h, now),
+  };
+}
+
+/** Everything about a ship, for its own captain and nobody else. */
+export function reveal(row: ShipRow, now = Date.now() / 1000): OwnShip {
   const pi = Number(row.amount);
   return {
     id: row.public_id,
@@ -27,14 +68,16 @@ export function publish(row: ShipRow, now = Date.now() / 1000): ShipDetail {
     s: sizeOf(pi),
     h: row.home_at,
     ...(isGhost(row.departed_at, row.home_at) ? { ghost: 1 as const } : {}),
+    claimed: 1,
     amount: trimAmount(row.amount),
     departedAt: row.departed_at,
-    status: row.collected_at ? 'collected' : row.home_at <= now ? 'home' : 'at-sea',
+    status: statusOf(row.collected_at, row.home_at, now),
+    collectedAt: row.collected_at,
   };
 }
 
-export const onTheSea = ({ id, x, c, s, h, ghost }: ShipDetail): SeaShip => ({
-  id, x, c, s, h, ...(ghost ? { ghost } : {}),
+export const onTheSea = ({ id, x, c, s, h, ghost, claimed }: ShipDetail): SeaShip => ({
+  id, x, c, s, h, ...(ghost ? { ghost } : {}), ...(claimed ? { claimed } : {}),
 });
 
 const comingHome = ({ x, c, s, h, ghost, departedAt }: ShipDetail): Homecoming => ({
@@ -53,6 +96,8 @@ interface Chart {
 /** Every ship still on the ledger, held in memory so that drawing the sea never waits on the database. */
 export class Fleet {
   private ships = new Map<string, ShipDetail>();
+  /** True amounts, for the totals only. A claimed ship has none in its public details. */
+  private amounts = new Map<string, number>();
   private chart: Chart | null = null;
 
   get size() {
@@ -62,12 +107,16 @@ export class Fleet {
   add(rows: ShipRow[]): ShipDetail[] {
     const added = rows.map((r) => publish(r));
     for (const ship of added) this.ships.set(ship.id, ship);
+    for (const row of rows) this.amounts.set(row.public_id, Number(row.amount));
     if (added.length) this.chart = null;
     return added;
   }
 
   remove(ids: string[]) {
-    for (const id of ids) this.ships.delete(id);
+    for (const id of ids) {
+      this.ships.delete(id);
+      this.amounts.delete(id);
+    }
     if (ids.length) this.chart = null;
   }
 
@@ -80,7 +129,7 @@ export class Fleet {
     for (const ship of this.ships.values()) {
       if (ship.h <= now) continue;
       atSea.push({ ship, y: secondsToY(ship.h - now) });
-      piAtSea += Number(ship.amount);
+      piAtSea += this.amounts.get(ship.id) ?? 0;
       if (ship.h <= now + 86_400) homeToday += 1;
     }
     atSea.sort((a, b) => a.y - b.y);
@@ -117,14 +166,22 @@ export class Fleet {
     return this.read().overview;
   }
 
+  /** Unclaimed ships only: saying when a claimed one left would give away its day. */
   recent(count: number): ShipDetail[] {
-    return this.read().byLeft.slice(0, count);
+    const out: ShipDetail[] = [];
+    for (const ship of this.read().byLeft) {
+      if (!ship.claimed) out.push(ship);
+      if (out.length === count) break;
+    }
+    return out;
   }
 
-  /** Ships whose lock ended after `since` and by `until`, newest first. */
+  /** Unclaimed ships whose lock ended after `since` and by `until`, newest first. */
   cameHome(since: number, until: number): Homecoming[] {
     const home: ShipDetail[] = [];
-    for (const ship of this.ships.values()) if (ship.h > since && ship.h <= until) home.push(ship);
+    for (const ship of this.ships.values()) {
+      if (ship.h > since && ship.h <= until && !ship.claimed) home.push(ship);
+    }
     return home.sort((a, b) => b.h - a.h).map(comingHome);
   }
 

@@ -3,10 +3,12 @@ import type { ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import compress from '@fastify/compress';
 import statics from '@fastify/static';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import type { LiveSnapshot, ShipDetail, Stats } from '../shared/api.ts';
+import type { Captains } from './captains.ts';
 import type { Store } from './db.ts';
 import { type Fleet, publish } from './fleet.ts';
+import { NotSignedIn } from './pi.ts';
 import type { Reader } from './reader.ts';
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url));
@@ -17,7 +19,7 @@ const CSP = [
   "script-src 'self' https://sdk.minepi.com",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
-  "connect-src 'self' https://socialchain.app",
+  "connect-src 'self' https://socialchain.app https://api.minepi.com",
   "worker-src 'self' blob:",
   "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com",
 ].join('; ');
@@ -45,15 +47,16 @@ interface Parts {
   fleet: Fleet;
   reader: Pick<Reader, 'ready' | 'readAt'>;
   feed: LiveFeed;
+  captains: Captains;
 }
 
-export async function getStats({ store, fleet, reader }: Omit<Parts, 'feed'>): Promise<Stats> {
+export async function getStats({ store, fleet, reader }: Omit<Parts, 'feed' | 'captains'>): Promise<Stats> {
   const leftToday = await store.leftSince(Math.floor(Date.now() / 1000) - 86_400);
   return { ...fleet.counts(), leftToday, ready: reader.ready, readAt: reader.readAt };
 }
 
 export async function buildApp(parts: Parts) {
-  const { store, fleet, feed } = parts;
+  const { store, fleet, feed, captains } = parts;
   const app = Fastify({ logger: false, trustProxy: true });
   await app.register(compress, { threshold: 1024 });
 
@@ -140,6 +143,76 @@ export async function buildApp(parts: Parts) {
     const row = await store.find(req.params.id);
     if (!row) return reply.code(404).send({ error: 'No ship has that id.' }) as never;
     return publish(row);
+  });
+
+  // ---- captains: everything below needs a sign-in ----
+
+  const tries = new Map<string, number[]>();
+  /** Ten sign-ins a minute from one place is plenty for a person. */
+  const tooMany = (ip: string) => {
+    const now = Date.now();
+    if (tries.size > 10_000) tries.clear();
+    const recent = (tries.get(ip) ?? []).filter((t) => now - t < 60_000);
+    recent.push(now);
+    tries.set(ip, recent);
+    return recent.length > 10;
+  };
+  const sessionOf = (req: FastifyRequest) => req.headers.authorization?.match(/^Bearer ([\w-]{20,100})$/)?.[1] ?? null;
+  const captainOf = async (req: FastifyRequest): Promise<number> => {
+    const session = sessionOf(req);
+    const id = session && (await captains.whoIs(session));
+    if (!id) throw new NotSignedIn('Sign in again to see your ships.');
+    return id;
+  };
+
+  app.setErrorHandler((e: Error & { statusCode?: number }, _req, reply) => {
+    if (e instanceof NotSignedIn) return reply.code(401).send({ error: e.message });
+    if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: e.message });
+    console.error('request failed:', e.message);
+    return reply.code(502).send({ error: 'Something on our side did not answer. Try again in a moment.' });
+  });
+
+  app.post<{ Body: { accessToken: string } }>(
+    '/api/sign-in',
+    {
+      bodyLimit: 10_000,
+      schema: {
+        body: { type: 'object', required: ['accessToken'], properties: { accessToken: { type: 'string', minLength: 1, maxLength: 4000 } } },
+      },
+    },
+    async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      if (tooMany(req.ip)) return reply.code(429).send({ error: 'Too many tries. Wait a minute, then try again.' });
+      return captains.signIn(req.body.accessToken);
+    },
+  );
+
+  app.get('/api/me', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const me = await captains.me(await captainOf(req));
+    if (!me) throw new NotSignedIn('Sign in again to see your ships.');
+    return me;
+  });
+
+  app.patch<{ Body: { showName: boolean } }>(
+    '/api/me',
+    { schema: { body: { type: 'object', required: ['showName'], properties: { showName: { type: 'boolean' } } } } },
+    async (req, reply) => {
+      const id = await captainOf(req);
+      await captains.setShowName(id, req.body.showName);
+      return reply.header('Cache-Control', 'no-store').send(await captains.me(id));
+    },
+  );
+
+  app.delete('/api/me', async (req, reply) => {
+    await captains.forget(await captainOf(req));
+    return reply.code(204).send();
+  });
+
+  app.delete('/api/session', async (req, reply) => {
+    const session = sessionOf(req);
+    if (session) await captains.signOut(session);
+    return reply.code(204).send();
   });
 
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: 'Not found' }));

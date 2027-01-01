@@ -1,7 +1,9 @@
 import { LiveFeed, buildApp, getStats } from './app.ts';
+import { Captains } from './captains.ts';
 import { Store } from './db.ts';
 import { Fleet } from './fleet.ts';
-import { readPage } from './ledger.ts';
+import { pastVoyages, readPage, stakesOf } from './ledger.ts';
+import { pi } from './pi.ts';
 import { Reader } from './reader.ts';
 
 const url = process.env.DATABASE_URL;
@@ -14,7 +16,8 @@ const feed = new LiveFeed();
 const reader = new Reader({ store, fleet, readPage, onLeft: (ship) => feed.send('left', ship) });
 await reader.load();
 
-const app = await buildApp({ store, fleet, reader, feed });
+const captains = new Captains({ store, fleet, pi, ledger: { stakesOf, pastVoyages } });
+const app = await buildApp({ store, fleet, reader, feed, captains });
 const port = Number(process.env.PORT ?? 8787);
 await app.listen({ port, host: '0.0.0.0' });
 console.log(`Navo is listening on ${port} with ${fleet.size} ships in memory`);

@@ -1,0 +1,127 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { Me, SignedIn } from '../shared/api.ts';
+import type { Store } from './db.ts';
+import { type Fleet, reveal } from './fleet.ts';
+import type { pastVoyages, stakesOf } from './ledger.ts';
+import type { Pi } from './pi.ts';
+
+const SESSION_DAYS = 30;
+const seconds = () => Math.floor(Date.now() / 1000);
+const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+const shorten = (address: string) => `${address.slice(0, 4)}...${address.slice(-4)}`;
+
+interface Parts {
+  store: Store;
+  fleet: Fleet;
+  pi: Pi;
+  ledger: { stakesOf: typeof stakesOf; pastVoyages: typeof pastVoyages };
+}
+
+/** Everything about people: proving who they are, and showing them their own ships. */
+export class Captains {
+  private readonly p: Parts;
+  /** wallets whose older voyages are being read right now */
+  private readonly reading = new Map<string, Promise<void>>();
+  /** why Pi gave us no wallet, per captain, until they next sign in */
+  private readonly access = new Map<number, Me['walletAccess']>();
+
+  constructor(parts: Parts) {
+    this.p = parts;
+  }
+
+  async signIn(piToken: string): Promise<SignedIn> {
+    const { store, fleet, pi } = this.p;
+    const user = await pi.user(piToken);
+    const { addresses, access } = await pi.wallets(piToken);
+    const captain = await store.captainFor(user.uid, user.username, addresses);
+    this.access.set(captain.id, access);
+
+    for (const address of addresses) {
+      const old = await store.claimWallet(captain.id, address, 'pi');
+      fleet.remove(old);
+      // If the ledger is slow, show what we already have rather than nothing.
+      await this.refresh(address).catch((e) => console.error('reading a captain\'s stakes failed:', e.message));
+      await this.reload(address);
+      void this.readPast(address);
+    }
+
+    const session = randomBytes(32).toString('base64url');
+    await store.startSession(captain.id, hash(session), seconds() + SESSION_DAYS * 86_400);
+    return { session, me: (await this.me(captain.id))! };
+  }
+
+  /** Asks the ledger about this wallet now, instead of waiting for the next sweep. */
+  private async refresh(address: string) {
+    const { store, fleet, ledger } = this.p;
+    const now = seconds();
+    const stakes = await ledger.stakesOf(address);
+    if (stakes.length) await store.saveShips(stakes, now);
+    fleet.remove(await store.markCollectedFor(address, stakes.map((s) => s.ledgerId), now));
+  }
+
+  /** Puts a wallet's ships on the public sea as they should now look. */
+  private async reload(address: string) {
+    const rows = await this.p.store.shipsOfWallet(address);
+    this.p.fleet.add(rows.filter((r) => r.collected_at === null));
+  }
+
+  private readPast(address: string): Promise<void> {
+    const busy = this.reading.get(address);
+    if (busy) return busy;
+    const { store, ledger } = this.p;
+    const work = (async () => {
+      try {
+        const voyages = await ledger.pastVoyages(address);
+        if (voyages.length) await store.savePast(voyages, seconds());
+        await store.setHistoryRead(address, seconds());
+      } catch (e) {
+        console.error('reading old voyages failed:', e instanceof Error ? e.message : e);
+      } finally {
+        this.reading.delete(address);
+      }
+    })();
+    this.reading.set(address, work);
+    return work;
+  }
+
+  /** For tests, and for a tidy shutdown. */
+  async settled() {
+    await Promise.all(this.reading.values());
+  }
+
+  whoIs(session: string) {
+    return this.p.store.sessionCaptain(hash(session));
+  }
+
+  signOut(session: string) {
+    return this.p.store.endSession(hash(session));
+  }
+
+  async me(captainId: number): Promise<Me | null> {
+    const { store } = this.p;
+    const captain = await store.captain(captainId);
+    if (!captain) return null;
+    const wallets = await store.walletsOf(captainId);
+    return {
+      username: captain.username,
+      showName: captain.show_name,
+      wallets: wallets.map((w) => shorten(w.address)),
+      walletAccess: wallets.length ? 'granted' : (this.access.get(captainId) ?? 'none-found'),
+      ships: (await store.shipsOfCaptain(captainId)).map((r) => reveal(r)),
+      historyRead: wallets.every((w) => !this.reading.has(w.address)),
+    };
+  }
+
+  async setShowName(captainId: number, show: boolean) {
+    await this.p.store.setShowName(captainId, show);
+    for (const w of await this.p.store.walletsOf(captainId)) await this.reload(w.address);
+  }
+
+  async forget(captainId: number) {
+    const { store, fleet } = this.p;
+    const wallets = await store.walletsOf(captainId);
+    fleet.remove(await store.forgetCaptain(captainId));
+    for (const w of wallets) await this.reload(w.address);
+    this.access.delete(captainId);
+  }
+}

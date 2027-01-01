@@ -4,6 +4,8 @@ import './styles.css';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import { live } from './live.ts';
+import { captain } from './me.ts';
 
 live.start();
+void captain.resume();
 createRoot(document.getElementById('root')!).render(<App />);

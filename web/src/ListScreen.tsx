@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ShipDetail } from '../../shared/api.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
 import { ShipArt } from './ShipArt.tsx';
-import { ago, date, pi, span } from './format.ts';
+import { ago, date, homeMonth, month, span, title } from './format.ts';
 import { getShips, live, now } from './live.ts';
 
 type Order = 'left' | 'home';
@@ -10,6 +10,7 @@ type Order = 'left' | 'home';
 function due(ship: ShipDetail) {
   const wait = ship.h - now();
   if (wait <= 0) return 'Home';
+  if (ship.claimed && !ship.ghost) return `Home in ${homeMonth(ship.h)}`;
   if (wait > 100 * YEAR) return 'Locked for more than 100 years';
   if (ship.ghost) return `Locked for ${span(ship.h - ship.departedAt)}`;
   return `Home in ${span(wait)}, on ${date(ship.h)}`;
@@ -66,8 +67,8 @@ export function ListScreen({ drawable, onPick }: { drawable: boolean; onPick: (s
             <button onClick={() => onPick(ship)}>
               <ShipArt ship={ship} />
               <span className="row">
-                <b>{pi(ship.amount)}</b>
-                <span>{SHIP_CLASSES[ship.c]}, set sail {ago(now() - ship.departedAt)}</span>
+                <b>{title(ship)}</b>
+                <span>{ship.claimed ? `${ship.captain ? `Captain ${ship.captain}` : 'Has a captain'}, set sail in ${month(ship.departedAt)}` : `${SHIP_CLASSES[ship.c]}, set sail ${ago(now() - ship.departedAt)}`}</span>
                 <span>{due(ship)}</span>
               </span>
             </button>

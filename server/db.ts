@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
-import type { LedgerShip } from './ledger.ts';
+import type { LedgerShip, PastVoyage } from './ledger.ts';
 
 // Epoch seconds fit in a JS number; some unlock dates are too far away for a Postgres timestamp.
 pg.types.setTypeParser(pg.types.builtins.INT8, Number);
@@ -22,6 +22,28 @@ create table if not exists ships (
 create index if not exists ships_wallet on ships (wallet);
 create index if not exists ships_departed on ships (departed_at);
 create table if not exists reader_state (key text primary key, value text not null);
+
+create table if not exists captains (
+  id         bigserial primary key,
+  pi_uid     text not null unique,
+  username   text not null,
+  show_name  boolean not null default false,
+  created_at bigint not null default extract(epoch from now())::bigint
+);
+create table if not exists wallets (
+  address    text primary key,
+  captain_id bigint not null references captains on delete cascade,
+  proven_by  text not null,
+  proven_at  bigint not null default extract(epoch from now())::bigint,
+  history_at bigint
+);
+create table if not exists sessions (
+  token_hash text primary key,
+  captain_id bigint not null references captains on delete cascade,
+  expires_at bigint not null
+);
+alter table ships add column if not exists captain_id bigint references captains on delete set null;
+create index if not exists ships_captain on ships (captain_id) where captain_id is not null;
 `;
 
 export interface ShipRow {
@@ -30,8 +52,27 @@ export interface ShipRow {
   departed_at: number;
   home_at: number;
   collected_at: number | null;
+  /** set once someone has proved the ship is theirs */
+  captain_id: number | null;
+  /** only if that captain chose to be named */
+  captain: string | null;
 }
-const COLUMNS = 'public_id, amount, departed_at, home_at, collected_at';
+const SELECT = `select s.public_id, s.amount, s.departed_at, s.home_at, s.collected_at, s.captain_id,
+  case when c.show_name then c.username end as captain
+  from ships s left join captains c on c.id = s.captain_id`;
+/** A new random public id, made by the database. */
+const NEW_ID = `left(translate(encode(uuid_send(gen_random_uuid()), 'base64'), '+/', '-_'), 20)`;
+
+export interface CaptainRow {
+  id: number;
+  pi_uid: string;
+  username: string;
+  show_name: boolean;
+}
+export interface WalletRow {
+  address: string;
+  history_at: number | null;
+}
 
 const publicId = () => randomBytes(9).toString('base64url');
 
@@ -65,11 +106,11 @@ export class Store {
     try {
       await db.query('begin');
       const { rows } = await db.query(
-        `insert into ships (public_id, ledger_id, wallet, amount, departed_at, home_at, last_checked)
-         select p, l, w, a, d, h, $7 from
+        `insert into ships (public_id, ledger_id, wallet, amount, departed_at, home_at, last_checked, captain_id)
+         select p, l, w, a, d, h, $7, (select captain_id from wallets where address = w) from
            unnest($1::text[], $2::text[], $3::text[], $4::numeric[], $5::bigint[], $6::bigint[]) as t(p, l, w, a, d, h)
          on conflict (ledger_id) do update set last_checked = excluded.last_checked, collected_at = null
-         returning ${COLUMNS}, (xmax = 0) as is_new`,
+         returning id, (xmax = 0) as is_new`,
         [
           ships.map(publicId),
           ships.map((s) => s.ledgerId),
@@ -81,8 +122,10 @@ export class Store {
         ],
       );
       if (cursor) await this.setState('cursor', cursor, db);
+      const fresh = rows.filter((r) => r.is_new).map((r) => r.id);
+      const added = fresh.length ? await db.query(`${SELECT} where s.id = any($1)`, [fresh]) : { rows: [] };
       await db.query('commit');
-      return rows.filter((r) => r.is_new);
+      return added.rows;
     } catch (e) {
       await db.query('rollback').catch(() => {});
       throw e;
@@ -105,18 +148,157 @@ export class Store {
   }
 
   async onLedger(): Promise<ShipRow[]> {
-    const { rows } = await this.pool.query(`select ${COLUMNS} from ships where collected_at is null`);
+    const { rows } = await this.pool.query(`${SELECT} where s.collected_at is null`);
     return rows;
   }
 
   async find(id: string): Promise<ShipRow | null> {
-    const { rows } = await this.pool.query(`select ${COLUMNS} from ships where public_id = $1`, [id]);
+    const { rows } = await this.pool.query(`${SELECT} where s.public_id = $1`, [id]);
     return rows[0] ?? null;
   }
 
   async leftSince(since: number): Promise<number> {
     const { rows } = await this.pool.query('select count(*) as n from ships where departed_at > $1', [since]);
     return rows[0].n;
+  }
+
+  // ---- captains ----
+
+  /**
+   * Finds or makes the captain for a Pi sign-in. Pi gives a person a new uid if they ever revoke
+   * the app, so someone who proves the same wallet under the same name is the same captain.
+   */
+  async captainFor(uid: string, username: string, addresses: string[]): Promise<CaptainRow> {
+    const known = await this.pool.query('update captains set username = $2 where pi_uid = $1 returning *', [uid, username]);
+    if (known.rows[0]) return known.rows[0];
+    const returning = await this.pool.query(
+      `update captains set pi_uid = $1 where id = (
+         select c.id from captains c join wallets w on w.captain_id = c.id
+         where c.username = $2 and w.address = any($3) limit 1) returning *`,
+      [uid, username, addresses],
+    );
+    if (returning.rows[0]) return returning.rows[0];
+    const { rows } = await this.pool.query(
+      `insert into captains (pi_uid, username) values ($1, $2)
+       on conflict (pi_uid) do update set username = excluded.username returning *`,
+      [uid, username],
+    );
+    return rows[0];
+  }
+
+  async captain(id: number): Promise<CaptainRow | null> {
+    return (await this.pool.query('select * from captains where id = $1', [id])).rows[0] ?? null;
+  }
+
+  async setShowName(id: number, show: boolean) {
+    await this.pool.query('update captains set show_name = $2 where id = $1', [id, show]);
+  }
+
+  async walletsOf(captainId: number): Promise<WalletRow[]> {
+    return (await this.pool.query('select address, history_at from wallets where captain_id = $1 order by address', [captainId])).rows;
+  }
+
+  async setHistoryRead(address: string, at: number) {
+    await this.pool.query('update wallets set history_at = $2 where address = $1', [address, at]);
+  }
+
+  /**
+   * Gives a wallet's ships to the captain who proved it is theirs. Every ship gets a new public id,
+   * so nothing already shown about it, such as its exact amount, can be tied to the captain.
+   * Returns the ids that no longer exist.
+   */
+  async claimWallet(captainId: number, address: string, provenBy: string): Promise<string[]> {
+    return this.swapIds(async (db) => {
+      await db.query(
+        `insert into wallets (address, captain_id, proven_by) values ($1, $2, $3)
+         on conflict (address) do update set captain_id = excluded.captain_id, proven_by = excluded.proven_by, proven_at = excluded.proven_at`,
+        [address, captainId, provenBy],
+      );
+      return { where: 'wallet = $1 and captain_id is distinct from $2', values: [address, captainId], captainId };
+    });
+  }
+
+  /** Forgets a captain completely. Their ships go back to having no captain, under new ids again. */
+  async forgetCaptain(captainId: number): Promise<string[]> {
+    const old = await this.swapIds(async () => ({ where: 'captain_id = $1', values: [captainId], captainId: null }));
+    await this.pool.query('delete from captains where id = $1', [captainId]);
+    return old;
+  }
+
+  private async swapIds(
+    plan: (db: pg.PoolClient) => Promise<{ where: string; values: unknown[]; captainId: number | null }>,
+  ): Promise<string[]> {
+    const db = await this.pool.connect();
+    try {
+      await db.query('begin');
+      const { where, values, captainId } = await plan(db);
+      const { rows } = await db.query(`select id, public_id from ships where ${where} for update`, values);
+      await db.query(`update ships set captain_id = $1, public_id = ${NEW_ID} where id = any($2)`, [captainId, rows.map((r) => r.id)]);
+      await db.query('commit');
+      return rows.map((r) => r.public_id);
+    } catch (e) {
+      await db.query('rollback').catch(() => {});
+      throw e;
+    } finally {
+      db.release();
+    }
+  }
+
+  async shipsOfWallet(address: string): Promise<ShipRow[]> {
+    return (await this.pool.query(`${SELECT} where s.wallet = $1`, [address])).rows;
+  }
+
+  async shipsOfCaptain(captainId: number): Promise<ShipRow[]> {
+    return (await this.pool.query(`${SELECT} where s.captain_id = $1 order by s.home_at`, [captainId])).rows;
+  }
+
+  /** `onLedger` must be every stake the ledger still holds for this wallet. */
+  async markCollectedFor(address: string, onLedger: string[], now: number): Promise<string[]> {
+    const { rows } = await this.pool.query(
+      `update ships set collected_at = $3 where wallet = $1 and collected_at is null and home_at <= $3
+       and not (ledger_id = any($2)) returning public_id`,
+      [address, onLedger, now],
+    );
+    return rows.map((r) => r.public_id);
+  }
+
+  /** Adds voyages from before we were watching, with the exact moment each was collected. */
+  async savePast(voyages: PastVoyage[], now: number): Promise<void> {
+    await this.pool.query(
+      `insert into ships (public_id, ledger_id, wallet, amount, departed_at, home_at, last_checked, collected_at, captain_id)
+       select p, l, w, a, d, h, $8, c, (select captain_id from wallets where address = w) from
+         unnest($1::text[], $2::text[], $3::text[], $4::numeric[], $5::bigint[], $6::bigint[], $7::bigint[]) as t(p, l, w, a, d, h, c)
+       on conflict (ledger_id) do update set collected_at = excluded.collected_at`,
+      [
+        voyages.map(publicId),
+        voyages.map((v) => v.ledgerId),
+        voyages.map((v) => v.wallet),
+        voyages.map((v) => v.amount),
+        voyages.map((v) => v.departedAt),
+        voyages.map((v) => v.homeAt),
+        voyages.map((v) => v.collectedAt),
+        now,
+      ],
+    );
+  }
+
+  // ---- sessions: only a hash is stored, so a leaked table cannot sign anyone in ----
+
+  async startSession(captainId: number, tokenHash: string, expiresAt: number) {
+    await this.pool.query('delete from sessions where expires_at < extract(epoch from now())');
+    await this.pool.query('insert into sessions values ($1, $2, $3)', [tokenHash, captainId, expiresAt]);
+  }
+
+  async sessionCaptain(tokenHash: string): Promise<number | null> {
+    const { rows } = await this.pool.query(
+      'select captain_id from sessions where token_hash = $1 and expires_at > extract(epoch from now())',
+      [tokenHash],
+    );
+    return rows[0]?.captain_id ?? null;
+  }
+
+  async endSession(tokenHash: string) {
+    await this.pool.query('delete from sessions where token_hash = $1', [tokenHash]);
   }
 
   close() {

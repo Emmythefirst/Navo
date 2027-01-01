@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Homecoming, ShipDetail, Stats } from '../../shared/api.ts';
+import type { Homecoming, OwnShip, ShipDetail, Stats } from '../../shared/api.ts';
 import { DAY, SCALE_MARKS, SHIP_CLASSES, YEAR, yToSeconds } from '../../shared/world.ts';
 import { ShipArt } from './ShipArt.tsx';
-import { ago, count, date, pi, span } from './format.ts';
+import { ago, count, date, span, title } from './format.ts';
 import { live, now } from './live.ts';
 import type { Look, SeaEngine } from './sea/engine.ts';
 
@@ -33,7 +33,8 @@ interface Props {
   recent: ShipDetail[];
   home: Homecoming[];
   pickedId: string | null;
-  target: ShipDetail | null;
+  target: ShipDetail | OwnShip | null;
+  mine: OwnShip[];
   onArrived: () => void;
   onPick: (id: string | null) => void;
   onShow: (ship: ShipDetail) => void;
@@ -41,7 +42,7 @@ interface Props {
   onBroken: () => void;
 }
 
-export function SeaScreen({ stats, recent, home, pickedId, target, onArrived, onPick, onShow, onAll, onBroken }: Props) {
+export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArrived, onPick, onShow, onAll, onBroken }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const engine = useRef<SeaEngine | null>(null);
   const marks = useRef<HTMLDivElement>(null);
@@ -92,6 +93,8 @@ export function SeaScreen({ stats, recent, home, pickedId, target, onArrived, on
       engine.current = null;
     };
   }, []);
+
+  useEffect(() => engine.current?.setMine(mine), [mine, ready]);
 
   // Open with the last few real departures, so the first seconds are never empty.
   const opened = useRef(false);
@@ -172,7 +175,7 @@ export function SeaScreen({ stats, recent, home, pickedId, target, onArrived, on
               ) : (
               <button className="last" key={last.id} onClick={() => onShow(last)}>
                 <ShipArt ship={last} />
-                <span><b>{pi(last.amount)}</b> set sail {ago(now() - last.departedAt)}<small>{last.ghost ? 'Locked for over 10 years' : `Home on ${date(last.h)}`}</small></span>
+                <span><b>{title(last)}</b> set sail {ago(now() - last.departedAt)}<small>{last.ghost ? 'Locked for over 10 years' : `Home on ${date(last.h)}`}</small></span>
               </button>
               )}
               <button className="all" onClick={onAll}>All</button>
