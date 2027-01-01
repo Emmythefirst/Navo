@@ -3,19 +3,22 @@ import { Application, Container, Graphics, Sprite, Text, Texture, TilingSprite }
 import type { Homecoming, SeaShip, ShipDetail } from '../../../shared/api.ts';
 import { unpackOverview } from '../../../shared/overview.ts';
 import { TILE, WORLD_H, WORLD_W, secondsToY } from '../../../shared/world.ts';
-import { type Art, GHOSTS, HARBOUR, SHIPS, WHALE_BELOW, dataUrl } from '../art.ts';
+import { type Art, GHOSTS, HARBOUR, LAND, SHIPS, TOWN, TOWN_ABOVE, WHALE_BELOW, dataUrl } from '../art.ts';
 import { ago, span, title } from '../format.ts';
 import { getJson, now } from '../live.ts';
+import { PLACES, PLACE_FOOT, PLACE_TOP, type PlaceId } from '../places.ts';
 import { LightField } from './lights.ts';
 
 const MAX_ZOOM = 2.6;
-const START_ZOOM = 1.3;
 /** Between these zooms, points of light turn into ships. */
 const LIGHTS_ONLY = 0.42;
 const SHIPS_ONLY = 0.6;
 const TILE_LIFE = 90_000;
-/** How much of the harbour shows when the sea is pulled all the way down, in screen pixels. */
-const SHORE = 236;
+/** From this width the cards sit beside the harbour instead of over it. */
+const WIDE = 1100;
+/** Gulls keep to the water near the harbour. */
+const GULLS = 3;
+const GULL_REACH = 2600;
 const LAUNCH_REACH = 520;
 
 // The water darkens with the length of the wait: [y, colour].
@@ -86,6 +89,7 @@ export interface Look extends View {
 interface Options {
   still: boolean;
   onTap: (id: string | null) => void;
+  onPlace: (id: PlaceId) => void;
   onLook: (look: Look) => void;
 }
 
@@ -144,6 +148,25 @@ function rippleTexture(): Texture {
   return Texture.from(canvas);
 }
 
+/** Light from the lighthouse, fading as it goes. */
+function beamTexture(): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const fade = ctx.createLinearGradient(0, 0, 480, 0);
+  fade.addColorStop(0, 'rgb(255 255 255 / 0.42)');
+  fade.addColorStop(1, 'rgb(255 255 255 / 0)');
+  ctx.fillStyle = fade;
+  ctx.beginPath();
+  ctx.moveTo(0, 58);
+  ctx.lineTo(480, 0);
+  ctx.lineTo(480, 128);
+  ctx.lineTo(0, 70);
+  ctx.fill();
+  return Texture.from(canvas);
+}
+
 function labelFor(text: string) {
   return new Text({
     text,
@@ -172,7 +195,10 @@ function waveTexture(): Texture {
 }
 
 export class SeaEngine {
-  private view: View = { x: WORLD_W / 2, y: 0, zoom: START_ZOOM };
+  private start = 1.3;
+  private view: View = { x: WORLD_W / 2, y: 0, zoom: 1.3 };
+  private gulls: { body: Graphics; shadow: Graphics; x: number; y: number; speed: number; beat: number }[] = [];
+  private readonly beam = new Sprite();
   private readonly world = new Container();
   private readonly fleet = new Container();
   private readonly ring = new Sprite();
@@ -243,10 +269,13 @@ export class SeaEngine {
   }
 
   private async build() {
-    const [live, ghosts, shore, below] = await Promise.all([
+    this.start = this.w >= 800 ? 1.7 : clamp(this.w / 300, 1, 1.3);
+    this.view.zoom = this.start;
+    const [live, ghosts, shore, townArt, below] = await Promise.all([
       Promise.all(SHIPS.map((a) => drawTexture(a, 2.5))),
       Promise.all(GHOSTS.map((a) => drawTexture(a, 2.5))),
       drawTexture(HARBOUR, 2),
+      drawTexture(TOWN, 2.5),
       drawTexture(WHALE_BELOW, 2),
       document.fonts.load('700 20px "Sofia Sans Variable"').catch(() => {}),
     ]);
@@ -263,7 +292,7 @@ export class SeaEngine {
     const farWater = new Graphics().rect(-WORLD_W, -WORLD_H - 4000, WORLD_W * 3, 4002).fill('#08173f');
     this.waves = new TilingSprite({ texture: waveTexture(), width: this.w, height: this.h });
 
-    const land = new Graphics().rect(-WORLD_W, 20, WORLD_W * 3, 6000).fill('#8fa0b8');
+    const land = new Graphics().rect(-WORLD_W, 20, WORLD_W * 3, 6000).fill(LAND);
     const quay = new Container();
     for (let x = -HARBOUR.w; x < WORLD_W + HARBOUR.w; x += HARBOUR.w) {
       const s = new Sprite(shore);
@@ -276,13 +305,22 @@ export class SeaEngine {
       t.position.set(x + HARBOUR.w / 2, -13);
       quay.addChild(s, t);
     }
+    const town = new Sprite(townArt);
+    town.setSize(TOWN.w / 2, TOWN.h / 2);
+    town.position.set(WORLD_W / 2 - TOWN.w / 4, -13 - TOWN_ABOVE / 2);
+    this.beam.texture = beamTexture();
+    this.beam.anchor.set(0, 0.5);
+    this.beam.setSize(240, 64);
+    this.beam.position.set(PLACES.find((p) => p.id === 'lookout')!.x, -PLACE_TOP + 7);
+    this.beam.visible = !this.o.still;
     this.ring.texture = this.ripple;
     this.ring.anchor.set(0.5);
     this.ring.visible = false;
     this.fleet.sortableChildren = true;
     const back = new Container();
     back.addChild(farWater, water);
-    this.world.addChild(land, this.deep, quay, this.ring, this.fleet);
+    this.world.addChild(land, this.deep, quay, this.ring, this.fleet, this.beam, town);
+    if (!this.o.still) this.hatch();
     this.app.stage.addChild(back, this.waves, this.lights.mesh, this.world);
     this.back = back;
 
@@ -294,6 +332,44 @@ export class SeaEngine {
   }
   private back!: Container;
 
+  private hatch() {
+    for (let i = 0; i < GULLS; i += 1) {
+      const body = new Graphics()
+        .moveTo(-11, 1).quadraticCurveTo(-6, -7, 0, 0).quadraticCurveTo(6, -7, 11, 1)
+        .stroke({ color: '#ffffff', width: 2.6, cap: 'round', join: 'round' })
+        .ellipse(0, 0.6, 2.2, 1.6).fill('#ffffff');
+      const shadow = new Graphics().ellipse(0, 0, 7, 2).fill({ color: '#0a2140', alpha: 0.22 });
+      this.world.addChild(shadow, body);
+      this.gulls.push({ body, shadow, x: WORLD_W / 2 - 180 + i * 130, y: 60 + i * 85, speed: 20 + i * 6, beat: i * 2 });
+    }
+  }
+
+  private fly(dt: number, near: number) {
+    const { x, y, zoom } = this.view;
+    const edge = this.w / 2 / zoom + 30;
+    for (const g of this.gulls) {
+      g.x += g.speed * dt;
+      const middle = y + this.h / 2 / zoom;
+      // Out of sight, it turns up again on the other side, at another height.
+      if (Math.abs(g.x - x) > edge || Math.abs(g.y - middle) > this.h / zoom) {
+        g.x = x - Math.sign(g.speed) * edge * 0.98;
+        g.y = Math.max(40, y + ((0.3 + ((g.beat * 0.37) % 0.5)) * this.h) / zoom);
+      }
+      g.beat += dt;
+      const seen = near > 0.5 && g.y < GULL_REACH;
+      g.body.visible = g.shadow.visible = seen;
+      if (!seen) continue;
+      // A few wing beats, then a glide.
+      const flap = g.beat % 5 < 1.8 ? Math.cos(g.beat * 11) : 0.75;
+      const lift = Math.sin(g.beat * 0.9) * 5;
+      g.body.position.set(g.x, -g.y - 26 - lift);
+      g.body.scale.set(1, flap);
+      g.shadow.position.set(g.x, -g.y);
+    }
+    this.beam.alpha = near;
+    this.beam.rotation = -Math.PI / 2 + Math.sin(this.clock * 0.35) * 1.15;
+  }
+
   // ---- moving around ----
 
   private smallest() {
@@ -302,7 +378,9 @@ export class SeaEngine {
   private lowest(zoom = this.view.zoom) {
     if (this.selected) return -this.h * 0.62 / zoom; // room to lift a ship at the quay clear of the panel
     // Seen from high up the houses are tiny, so less shore is needed.
-    return -(160 + (SHORE - 160) * clamp((zoom - LIGHTS_ONLY) / (SHIPS_ONLY - LIGHTS_ONLY), 0, 1)) / zoom;
+    // Close up there has to be room for the signposts, and on a phone for the cards under them.
+    const shore = -PLACE_FOOT * zoom + (this.w >= WIDE ? 70 : 202);
+    return -(160 + (shore - 160) * clamp((zoom - LIGHTS_ONLY) / (SHIPS_ONLY - LIGHTS_ONLY), 0, 1)) / zoom;
   }
   private keepInside(v: View): View {
     const zoom = clamp(v.zoom, this.smallest(), MAX_ZOOM);
@@ -331,10 +409,10 @@ export class SeaEngine {
     this.flight = { from: this.view, to: target, t: 0, seconds: far > 2 ? 2.2 : seconds, dip: far > 2 ? 0.72 : 0 };
   }
 
-  /** Puts a distance from the harbour in the middle of the screen. */
+  /** Puts a distance from the harbour in the middle of the screen. Home is the middle of the harbour. */
   goTo(y: number) {
     const zoom = Math.max(this.view.zoom, this.smallest());
-    this.flyTo({ x: this.view.x, zoom, y: y <= 0 ? this.lowest(zoom) : y - this.h / 2 / zoom });
+    this.flyTo({ x: y <= 0 ? WORLD_W / 2 : this.view.x, zoom, y: y <= 0 ? this.lowest(zoom) : y - this.h / 2 / zoom });
   }
 
   goToShip(ship: SeaShip) {
@@ -383,10 +461,18 @@ export class SeaEngine {
     this.view = this.keepInside({ zoom, x: anchor.x - (sx - this.w / 2) / zoom, y: anchor.y - (this.h - sy) / zoom });
   }
 
+  /** One press of a zoom button. */
+  zoomStep(factor: number) {
+    const from = this.flight?.to ?? this.view;
+    const zoom = clamp(from.zoom * factor, this.smallest(), MAX_ZOOM);
+    const atHome = from.y <= this.lowest(from.zoom) + 1;
+    this.flyTo({ zoom, x: from.x, y: atHome ? this.lowest(zoom) : from.y + this.h / 2 / from.zoom - this.h / 2 / zoom }, 0.3);
+  }
+
   toggleWhole() {
     const whole = this.view.zoom <= LIGHTS_ONLY;
     const middle = this.view.y + this.h / 2 / this.view.zoom;
-    const zoom = whole ? START_ZOOM : this.smallest();
+    const zoom = whole ? this.start : this.smallest();
     const atHome = this.view.y <= this.lowest() + 1;
     this.flyTo({ x: this.view.x, zoom, y: atHome ? this.lowest(zoom) : middle - this.h / 2 / zoom });
   }
@@ -476,10 +562,15 @@ export class SeaEngine {
   private tap(sx: number, sy: number) {
     if (this.view.zoom < LIGHTS_ONLY) {
       const at = this.toWorld(sx, sy);
-      this.flyTo({ x: at.x, zoom: START_ZOOM, y: at.y - this.h / 2 / START_ZOOM }, 1);
+      this.flyTo({ x: at.x, zoom: this.start, y: at.y - this.h / 2 / this.start }, 1);
       return;
     }
     const at = this.toWorld(sx, sy);
+    const place = at.y < PLACE_TOP && at.y > PLACE_FOOT ? PLACES.find((p) => Math.abs(p.x - at.x) < 28) : null;
+    if (place) {
+      this.o.onPlace(place.id);
+      return;
+    }
     const reach = 24 / this.view.zoom;
     let best: string | null = null;
     let bestScore = Infinity;
@@ -842,6 +933,7 @@ export class SeaEngine {
     this.waves.tileScale.set(zoom * 0.5);
     this.waves.tilePosition.set(this.world.x + flow * zoom, this.world.y);
 
+    this.fly(dt, near);
     this.moveLaunches(dt);
     this.moveDockings(dt);
     this.sail();

@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
 import type { OwnShip, ShipDetail } from '../../shared/api.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
 import type { Picked } from './App.tsx';
+import { Panel } from './Panel.tsx';
 import { ShipArt } from './ShipArt.tsx';
 import { date, homeMonth, month, pi, span, title } from './format.ts';
 import { now } from './live.ts';
@@ -35,23 +35,8 @@ function Voyage({ ship }: { ship: ShipDetail | OwnShip }) {
 
 export function ShipPanel({ picked, onClose, onRetry, onFind }: { picked: Picked; onClose: () => void; onRetry: () => void; onFind: (() => void) | null }) {
   const { ship, failed } = picked;
-  const close = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    close.current?.focus({ preventScroll: true });
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', esc);
-    return () => {
-      window.removeEventListener('keydown', esc);
-      if (before?.isConnected) before.focus({ preventScroll: true });
-    };
-  }, [onClose]);
-
   return (
-    <section className="panel" role="dialog" aria-label="Ship">
-      <button className="close" ref={close} onClick={onClose} aria-label="Close">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
-      </button>
+    <Panel label="Ship" onClose={onClose}>
       {ship ? (
         <>
           <div className="who">
@@ -75,6 +60,6 @@ export function ShipPanel({ picked, onClose, onRetry, onFind }: { picked: Picked
       ) : (
         <p className="when">Hailing the ship…</p>
       )}
-    </section>
+    </Panel>
   );
 }

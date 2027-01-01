@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import type { OwnShip, ShipDetail } from '../../shared/api.ts';
 import { ListScreen } from './ListScreen.tsx';
 import { MeScreen } from './MeScreen.tsx';
+import { PlacePanel } from './PlacePanel.tsx';
 import { SeaScreen } from './SeaScreen.tsx';
 import { ShipPanel } from './ShipPanel.tsx';
+import { Welcome, welcomed } from './Welcome.tsx';
 import { count, span } from './format.ts';
 import { getShip, live, now } from './live.ts';
 import { captain } from './me.ts';
+import type { PlaceId } from './places.ts';
 
 function hasWebGL() {
   try {
@@ -27,19 +30,32 @@ export function App() {
   const [picked, setPicked] = useState<Picked | null>(null);
   /** a ship the sea should sail to */
   const [target, setTarget] = useState<ShipDetail | OwnShip | null>(null);
+  const [place, setPlace] = useState<Exclude<PlaceId, 'mine'> | null>(null);
+  const [welcome, setWelcome] = useState(() => !welcomed());
   const { me } = useSyncExternalStore(captain.subscribe, () => captain.state);
   const mine = useMemo(() => me?.ships.filter((s) => s.status === 'at-sea') ?? [], [me]);
 
-  const pick = useCallback((id: string | null) => setPicked(id ? { id, ship: mine.find((s) => s.id === id) ?? null, failed: false } : null), [mine]);
+  const pick = useCallback((id: string | null) => {
+    setPlace(null);
+    setPicked(id ? { id, ship: mine.find((s) => s.id === id) ?? null, failed: false } : null);
+  }, [mine]);
   const close = useCallback(() => setPicked(null), []);
+  const leave = useCallback(() => setPlace(null), []);
   const show = useCallback((ship: ShipDetail | OwnShip) => {
+    setPlace(null);
     setPicked({ id: ship.id, ship, failed: false });
     setTarget(ship);
     setScreen(drawable ? 'sea' : 'list');
   }, [drawable]);
-  const open = (next: 'sea' | 'me') => {
+  const open = (next: 'sea' | 'list' | 'me') => {
     setPicked(null);
-    setScreen(next === 'me' ? 'me' : drawable ? 'sea' : 'list');
+    setPlace(null);
+    setScreen(next === 'sea' && !drawable ? 'list' : next);
+  };
+  const visit = (id: PlaceId) => {
+    if (id === 'mine') return open('me');
+    setPicked(null);
+    setPlace(id);
   };
 
   const pickedId = picked?.id;
@@ -62,12 +78,15 @@ export function App() {
       <header className="top">
         <div className="bar">
           <h1>Navo</h1>
-          {drawable && screen !== 'me' && (
-            <div className="switch" role="group" aria-label="How to show the ships">
-              <button aria-pressed={screen === 'sea'} onClick={() => setScreen('sea')}>Sea</button>
-              <button aria-pressed={screen === 'list'} onClick={() => setScreen('list')}>List</button>
-            </div>
-          )}
+          <div className="tools">
+            {drawable && screen !== 'me' && (
+              <div className="switch" role="group" aria-label="How to show the ships">
+                <button aria-pressed={screen === 'sea'} onClick={() => open('sea')}>Sea</button>
+                <button aria-pressed={screen === 'list'} onClick={() => open('list')}>List</button>
+              </div>
+            )}
+            <button className="help" onClick={() => setWelcome(true)} aria-label="How Navo works">?</button>
+          </div>
         </div>
         {screen !== 'me' && <dl className="numbers">
           <div className="big"><dd>{stats ? count(stats.shipsAtSea) : '–'}</dd><dt>ships at sea</dt></div>
@@ -98,7 +117,8 @@ export function App() {
             onArrived={() => setTarget(null)}
             onPick={pick}
             onShow={show}
-            onAll={() => setScreen('list')}
+            busy={!!picked || !!place}
+            onPlace={visit}
             onBroken={() => {
               setDrawable(false);
               setScreen('list');
@@ -110,6 +130,9 @@ export function App() {
       </main>
 
       {picked && <ShipPanel picked={picked} onClose={close} onRetry={() => pick(picked.id)} onFind={me ? null : () => open('me')} />}
+
+      {place && <PlacePanel place={place} stats={stats} recent={recent} home={home} onShow={show} onList={() => open('list')} onClose={leave} />}
+      {welcome && <Welcome signedIn={!!me} onClose={() => setWelcome(false)} onFind={() => { setWelcome(false); open('me'); }} />}
 
       <nav className="tabs" aria-label="Screens">
         <button aria-current={screen !== 'me' ? 'page' : undefined} onClick={() => open('sea')}>

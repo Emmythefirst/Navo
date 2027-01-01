@@ -117,29 +117,106 @@ export const GHOSTS = make(GHOST);
 export const artFor = (c: number, ghost?: number) => (ghost ? GHOSTS : SHIPS)[c]!;
 export const dataUrl = (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`;
 
+// ---- the harbour ----
+
+const SKY = '#bcd4f2';
+const GRASS = '#93d2b9';
+const PATH = '#e6eef7';
+/** Where buildings stand, measured down from the top of the quay wall. */
+const GROUND = 158;
+export const LAND = GRASS;
+
+const ground = (w: number, top: number, h: number) =>
+  `<rect y="${top + 26}" width="${w}" height="${h - top - 26}" fill="${GRASS}"/>` +
+  `<rect y="${top + 26}" width="${w}" height="50" fill="#ccd6e2"/><rect y="${top + 26}" width="${w}" height="9" fill="#f6faff"/>` +
+  `<rect y="${top + 35}" width="${w}" height="13" fill="#8d9db4"/><rect y="${top + GROUND - 3}" width="${w}" height="15" fill="${PATH}"/>`;
+const tree = (x: number, base: number, size: number) =>
+  `<rect x="${x - 2}" y="${base - size}" width="4" height="${size}" fill="#6b4f3d"/>` +
+  `<circle cx="${x}" cy="${base - size * 1.1}" r="${size * 0.62}" fill="#2c8a73"/>` +
+  `<circle cx="${x - size * 0.2}" cy="${base - size * 1.25}" r="${size * 0.34}" fill="#3fa58b"/>`;
+
 /** One stretch of harbour, repeated along the shore. The top edge is the quay wall. */
 export const HARBOUR: Art = (() => {
   const w = 800;
   const h = 220;
   const house = (x: number, bw: number, bh: number, wall: string, roof: string, door: string) => {
-    const y = 118 - bh;
+    const y = GROUND - bh;
     let out = `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${wall}"/>`;
     out += fill(`M${x - 4} ${y} L${x + bw / 2} ${y - 20} L${x + bw + 4} ${y}z`, roof);
-    out += `<rect x="${x + bw / 2 - 7}" y="96" width="14" height="22" fill="${door}"/>`;
+    out += `<rect x="${x + bw / 2 - 7}" y="${GROUND - 22}" width="14" height="22" fill="${door}"/>`;
     for (let i = 10; i < bw - 12; i += 20) out += `<rect x="${x + i}" y="${y + 9}" width="9" height="10" fill="${door}"/>`;
     return out;
   };
   const crane = (x: number) =>
-    line(`M${x} 118 V38 M${x} 44 L${x + 58} 26 M${x} 38 L${x + 30} 34 M${x + 54} 27 V58`, '#e4432f', 4);
+    line(`M${x} ${GROUND} V78 M${x} 84 L${x + 58} 66 M${x} 78 L${x + 30} 74 M${x + 54} 67 V98`, '#e4432f', 4);
   const pier = (x: number) => `<rect x="${x}" y="0" width="16" height="34" fill="#8d6b52"/>`;
   return {
     w,
     h,
     waterline: 0,
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
-<rect y="26" width="${w}" height="${h - 26}" fill="#ccd6e2"/><rect y="26" width="${w}" height="9" fill="#f6faff"/>
-<rect y="35" width="${w}" height="13" fill="#8d9db4"/>
-<g transform="translate(0 40)">${house(24, 66, 40, '#fdfeff', '#2a5fc4', '#0a2140')}${house(104, 88, 54, '#e4432f', '#0a2140', '#fdfeff')}${house(206, 54, 34, '#8fe3cb', '#e4432f', '#0a2140')}${crane(300)}${house(388, 96, 46, '#2a5fc4', '#0a2140', '#fdfeff')}${house(498, 60, 58, '#fdfeff', '#e4432f', '#0a2140')}${house(572, 72, 36, '#8fe3cb', '#2a5fc4', '#0a2140')}${crane(676)}${house(738, 46, 44, '#e4432f', '#fdfeff', '#0a2140')}</g>
-<rect y="158" width="${w}" height="${h - 158}" fill="#8fa0b8"/>${pier(150)}${pier(350)}${pier(550)}${pier(750)}</svg>`,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${ground(w, 0, h)}
+${[98, 196, 270, 372, 492, 566, 660].map((x, i) => tree(x, 152, 22 + (i % 3) * 6)).join('')}
+${house(24, 66, 40, '#fdfeff', '#2a5fc4', '#0a2140')}${house(104, 88, 54, '#e4432f', '#0a2140', '#fdfeff')}${house(206, 54, 34, SKY, '#e4432f', '#0a2140')}${crane(300)}${house(388, 92, 46, '#2a5fc4', '#0a2140', '#fdfeff')}${house(500, 60, 58, '#fdfeff', '#e4432f', '#0a2140')}${house(576, 72, 36, SKY, '#2a5fc4', '#0a2140')}${crane(678)}${house(742, 46, 44, '#fdfeff', '#0a2140', '#e4432f')}
+${[40, 150, 236, 330, 452, 548, 640, 716].map((x, i) => tree(x, 206 + (i % 2) * 8, 16 + (i % 3) * 4)).join('')}
+${pier(150)}${pier(350)}${pier(550)}${pier(750)}</svg>`,
+  };
+})();
+
+/**
+ * The middle of the harbour, where each building opens something: a boathouse, the harbour office,
+ * a news stand and a lighthouse. Each stands at the x of its place in places.ts.
+ */
+export const TOWN_ABOVE = 110;
+export const TOWN: Art = (() => {
+  const w = 604;
+  const h = TOWN_ABOVE + 220;
+  const b = TOWN_ABOVE + GROUND;
+  const ink = LIVE.ink;
+  const red = LIVE.red;
+  const white = LIVE.white;
+  const boathouse = (x: number) =>
+    fill(`M${x - 44} ${b} V${b - 46} L${x} ${b - 90} L${x + 44} ${b - 46} V${b}z`, red) +
+    line(`M${x - 50} ${b - 41} L${x} ${b - 91} L${x + 50} ${b - 41}`, ink, 7) +
+    fill(`M${x - 29} ${b} V${b - 30} Q${x - 29} ${b - 56} ${x} ${b - 56} Q${x + 29} ${b - 56} ${x + 29} ${b - 30} V${b}z`, ink) +
+    fill(`M${x - 20} ${b - 20} H${x + 20} Q${x + 15} ${b - 3} ${x} ${b - 2} Q${x - 15} ${b - 3} ${x - 20} ${b - 20}z`, white) +
+    fill(`M${x - 18} ${b - 14} H${x + 18} L${x + 16} ${b - 10} H${x - 16}z`, red) +
+    line(`M${x} ${b - 21} V${b - 44}`, white, 3);
+  const office = (x: number) =>
+    `<rect x="${x - 54}" y="${b - 62}" width="108" height="62" fill="${white}"/>` +
+    fill(`M${x - 60} ${b - 60} L${x - 46} ${b - 84} H${x + 46} L${x + 60} ${b - 60}z`, '#2a5fc4') +
+    `<rect x="${x - 17}" y="${b - 112}" width="34" height="54" fill="${white}"/>` +
+    fill(`M${x - 22} ${b - 110} L${x} ${b - 138} L${x + 22} ${b - 110}z`, '#2a5fc4') +
+    `<circle cx="${x}" cy="${b - 92}" r="11" fill="${ink}"/>` + line(`M${x} ${b - 92} V${b - 99} M${x} ${b - 92} H${x + 5}`, white, 2.5) +
+    [-44, -26, 14, 32].map((d) => `<rect x="${x + d}" y="${b - 48}" width="12" height="16" fill="#2a5fc4"/>`).join('') +
+    `<path d="M${x - 11} ${b} V${b - 24} a11 11 0 0 1 22 0 V${b}z" fill="${red}"/><rect x="${x - 54}" y="${b - 5}" width="108" height="5" fill="#cbdcee"/>`;
+  const stand = (x: number) => {
+    let out = `<rect x="${x - 40}" y="${b - 58}" width="80" height="58" fill="${SKY}"/><rect x="${x - 31}" y="${b - 38}" width="62" height="20" fill="${ink}"/>`;
+    out += [-26, -10, 6].map((d, i) => `<rect x="${x + d}" y="${b - 34}" width="13" height="16" fill="${i === 1 ? LIVE.mint : white}"/>`).join('');
+    out += `<rect x="${x - 36}" y="${b - 18}" width="72" height="5" fill="${white}"/>`;
+    for (let i = 0; i < 6; i += 1) {
+      const sx = x - 48 + i * 16;
+      out += `<path d="M${sx} ${b - 62} h16 v14 a8 8 0 0 1 -16 0z" fill="${i % 2 ? white : red}"/>`;
+    }
+    out += `<rect x="${x - 48}" y="${b - 68}" width="96" height="8" fill="${ink}"/>` + line(`M${x} ${b - 68} V${b - 112}`, ink, 3);
+    return out + fill(`M${x} ${b - 112} h28 l-8 8 l8 8 h-28z`, '#2a5fc4') + fill(`M${x} ${b - 94} h22 v12 h-22z`, white) + fill(`M${x} ${b - 94} h11 v12 h-11z`, red);
+  };
+  const lighthouse = (x: number) => {
+    const at = (t: number) => 15 + 11 * t; // half the width, from top to bottom
+    const y = (t: number) => b - 118 + 118 * t;
+    const band = (t0: number, t1: number, c: string) =>
+      fill(`M${x - at(t0)} ${y(t0)} H${x + at(t0)} L${x + at(t1)} ${y(t1)} H${x - at(t1)}z`, c);
+    return band(0, 1, white) + band(0.16, 0.38, red) + band(0.6, 0.82, red) +
+      `<rect x="${x - 21}" y="${b - 124}" width="42" height="7" fill="${ink}"/><rect x="${x - 11}" y="${b - 142}" width="22" height="18" fill="#fff6c9"/>` +
+      line(`M${x - 11} ${b - 142} V${b - 124} M${x + 11} ${b - 142} V${b - 124} M${x} ${b - 142} V${b - 124}`, ink, 2.5) +
+      fill(`M${x - 16} ${b - 141} Q${x} ${b - 160} ${x + 16} ${b - 141}z`, red) +
+      `<path d="M${x - 8} ${b} V${b - 15} a8 8 0 0 1 16 0 V${b}z" fill="${ink}"/>`;
+  };
+  return {
+    w,
+    h,
+    waterline: 0,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${ground(w, TOWN_ABOVE, h)}
+${tree(24, b - 8, 26)}${tree(158, b - 8, 30)}${tree(302, b - 8, 26)}${tree(446, b - 8, 30)}${tree(574, b - 8, 24)}
+${boathouse(86)}${office(230)}${stand(374)}${lighthouse(518)}</svg>`,
   };
 })();

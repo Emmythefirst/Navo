@@ -5,6 +5,7 @@ import compress from '@fastify/compress';
 import statics from '@fastify/static';
 import Fastify, { type FastifyRequest } from 'fastify';
 import type { LiveSnapshot, ShipDetail, Stats } from '../shared/api.ts';
+import { SHIP_CLASSES } from '../shared/world.ts';
 import type { Captains } from './captains.ts';
 import type { Store } from './db.ts';
 import { type Fleet, publish } from './fleet.ts';
@@ -136,6 +137,24 @@ export async function buildApp(parts: Parts) {
     async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
       return fleet.page(req.query.order, req.query.after ?? null, 40);
+    },
+  );
+
+  app.get<{ Querystring: { what: string } }>(
+    '/api/ships/spot',
+    {
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['what'],
+          properties: { what: { type: 'string', enum: [...SHIP_CLASSES.map((_, c) => String(c)), 'ghost'] } },
+        },
+      },
+    },
+    async (req, reply): Promise<ShipDetail> => {
+      reply.header('Cache-Control', 'no-store');
+      const ship = fleet.spot(req.query.what === 'ghost' ? 'ghost' : Number(req.query.what));
+      return ship ?? (reply.code(404).send({ error: 'None of those are at sea right now.' }) as never);
     },
   );
 

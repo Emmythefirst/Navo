@@ -176,6 +176,12 @@ export class Fleet {
     return out;
   }
 
+  /** Any one ship of this class, or any ghost, for someone who wants to see what they look like. Never a claimed one. */
+  spot(what: number | 'ghost'): ShipDetail | null {
+    const some = this.read().byHome.filter((s) => !s.claimed && (what === 'ghost' ? s.ghost : s.c === what && !s.ghost));
+    return some[Math.floor(Math.random() * some.length)] ?? null;
+  }
+
   /** Unclaimed ships whose lock ended after `since` and by `until`, newest first. */
   cameHome(since: number, until: number): Homecoming[] {
     const home: ShipDetail[] = [];

@@ -10,6 +10,9 @@ export const getShip = (id: string) => getJson<ShipDetail>(`/api/ships/${id}`);
 export const getShips = (order: 'left' | 'home', after: string | null) =>
   getJson<ShipPage>(`/api/ships?order=${order}${after ? `&after=${encodeURIComponent(after)}` : ''}`);
 
+/** One ship of a class (its index in SHIP_CLASSES), or a ghost. */
+export const spotShip = (what: number | 'ghost') => getJson<ShipDetail>(`/api/ships/spot?what=${what}`);
+
 let clockOffset = 0;
 /** The server's clock in epoch seconds, because phone clocks are often wrong. */
 export const now = () => Date.now() / 1000 + clockOffset;
@@ -78,7 +81,8 @@ export class Live {
     source.addEventListener('home', (e) => this.dock([JSON.parse(e.data)]));
     source.onerror = () => {
       this.failures += 1;
-      if (this.failures >= 2) this.startPolling();
+      // Someone still looking at empty numbers should not wait for a second try.
+      if (this.failures >= 2 || !this.state.stats) this.startPolling();
     };
   }
 

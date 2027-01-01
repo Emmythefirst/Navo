@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Homecoming, OwnShip, ShipDetail, Stats } from '../../shared/api.ts';
 import { DAY, SCALE_MARKS, SHIP_CLASSES, YEAR, yToSeconds } from '../../shared/world.ts';
+import { lastNews } from './PlacePanel.tsx';
 import { ShipArt } from './ShipArt.tsx';
 import { ago, count, date, span, title } from './format.ts';
 import { live, now } from './live.ts';
+import { PLACES, PLACE_FOOT, type PlaceId } from './places.ts';
 import type { Look, SeaEngine } from './sea/engine.ts';
 
 const STOPS = SCALE_MARKS.filter((m) => m.label !== '100 years');
@@ -38,22 +40,24 @@ interface Props {
   onArrived: () => void;
   onPick: (id: string | null) => void;
   onShow: (ship: ShipDetail) => void;
-  onAll: () => void;
+  /** a card is open */
+  busy: boolean;
+  onPlace: (id: PlaceId) => void;
   onBroken: () => void;
 }
 
-export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArrived, onPick, onShow, onAll, onBroken }: Props) {
+export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArrived, onPick, onShow, busy, onPlace, onBroken }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const engine = useRef<SeaEngine | null>(null);
   const marks = useRef<HTMLDivElement>(null);
   const pointer = useRef<HTMLSpanElement>(null);
-  const harbour = useRef<HTMLParagraphElement>(null);
+  const signs = useRef<HTMLElement>(null);
   const [ready, setReady] = useState(false);
   const [caption, setCaption] = useState(() => describe(null));
   const [whole, setWhole] = useState(false);
 
-  const calls = useRef({ onPick, onBroken });
-  calls.current = { onPick, onBroken };
+  const calls = useRef({ onPick, onPlace, onBroken });
+  calls.current = { onPick, onPlace, onBroken };
 
   useEffect(() => {
     let gone = false;
@@ -65,17 +69,20 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
         (el as HTMLElement).style.visibility = at > -20 && at < look.height + 20 ? 'visible' : 'hidden';
       }
       if (pointer.current) pointer.current.style.bottom = `${onRail(look.y < 60 ? 0 : look.middle) * 100}%`;
-      if (harbour.current) {
-        const at = place(0) + 104;
-        harbour.current.style.transform = `translateY(${at}px)`;
-        harbour.current.style.visibility = at < look.height && look.zoom > 0.6 ? 'visible' : 'hidden';
+      // Signposts shrink a little with the sea, so neighbours never overlap, and go once they are too small to read.
+      const size = Math.min(1, look.zoom / 1.3);
+      const at = place(PLACE_FOOT) + 4;
+      for (const [i, el] of [...(signs.current?.children ?? [])].entries()) {
+        const across = look.width / 2 + (PLACES[i]!.x - look.x) * look.zoom;
+        (el as HTMLElement).style.transform = `translate(${across}px, ${at}px) translateX(-50%) scale(${size})`;
+        (el as HTMLElement).style.visibility = at < look.height && look.zoom > 0.95 && across > -50 && across < look.width + 50 ? 'visible' : 'hidden';
       }
       setCaption(describe(look));
       setWhole(look.zoom < 0.42);
     };
     // The drawing code is loaded on its own, so the numbers are on screen before it arrives.
     import('./sea/engine.ts')
-      .then(({ SeaEngine }) => SeaEngine.create(host.current!, { still: still(), onLook, onTap: (id) => calls.current.onPick(id) }))
+      .then(({ SeaEngine }) => SeaEngine.create(host.current!, { still: still(), onLook, onTap: (id) => calls.current.onPick(id), onPlace: (id) => calls.current.onPlace(id) }))
       .then((made) => {
         if (gone) return made.destroy();
         engine.current = made;
@@ -124,6 +131,14 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
   const docked = home[0];
   const homeIsNewer = !!docked && docked.at > (last?.departedAt ?? 0);
 
+  const news = lastNews(recent, home);
+  const under: Record<PlaceId, string> = {
+    mine: mine.length ? `${count(mine.length)} at sea` : 'Find it',
+    home: stats ? count(stats.inHarbour) : '–',
+    news: news ? ago(now() - news).replace(/ (second|minute|hour)s?/, (_, u: string) => ({ second: ' sec', minute: ' min', hour: ' hr' })[u]!) : 'Quiet',
+    lookout: 'Spot a ship',
+  };
+
   const onKey = (e: React.KeyboardEvent) => {
     const sea = engine.current;
     const move = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
@@ -148,9 +163,9 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
           <div key={m.y} data-y={m.y}><span>{m.label} from home</span></div>
         ))}
       </div>
-      <p className="harbour" ref={harbour}>
-        {stats && stats.inHarbour > 0 && <><b>{count(stats.inHarbour)} ships are home,</b> waiting to be collected</>}
-      </p>
+      <nav className="signs" ref={signs} aria-label="Harbour">
+        {PLACES.map((p) => <button key={p.id} onClick={() => onPlace(p.id)}><b>{p.name}</b><small>{under[p.id]}</small></button>)}
+      </nav>
       <p className="caption">{ready ? caption : 'Putting the ships to sea…'}</p>
 
       <nav className="rail" aria-label="Time until home">
@@ -159,30 +174,34 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
           <button key={s.y} onClick={() => engine.current?.goTo(s.y)} disabled={!ready}>{s.label}</button>
         ))}
       </nav>
-      {!pickedId && (
-        <div className="foot">
+      <div className="foot" data-busy={busy || undefined}>
+        <div className="tools">
+          <div className="zoom" role="group" aria-label="Zoom">
+            <button onClick={() => engine.current?.zoomStep(1 / 1.5)} disabled={!ready} aria-label="Zoom out"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg></button>
+            <button onClick={() => engine.current?.zoomStep(1.5)} disabled={!ready} aria-label="Zoom in"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" /></svg></button>
+          </div>
           <button className="whole" onClick={() => engine.current?.toggleWhole()} disabled={!ready}>
             {whole ? 'Sail closer' : 'See every ship'}
           </button>
-          {last && (
-            <div className="departures">
-              {homeIsNewer ? (
-                // Not a button: in public, a finished stake has no details to open.
-                <p className="last" key={docked.key}>
-                  <ShipArt ship={docked} />
-                  <span><b>A {SHIP_CLASSES[docked.c]!.toLowerCase()} came home</b><small>{ago(now() - docked.at).replace('just', 'Just')}, after {span(docked.voyage)} at sea</small></span>
-                </p>
-              ) : (
-              <button className="last" key={last.id} onClick={() => onShow(last)}>
-                <ShipArt ship={last} />
-                <span><b>{title(last)}</b> set sail {ago(now() - last.departedAt)}<small>{last.ghost ? 'Locked for over 10 years' : `Home on ${date(last.h)}`}</small></span>
-              </button>
-              )}
-              <button className="all" onClick={onAll}>All</button>
-            </div>
-          )}
         </div>
-      )}
+        {last && (
+          <div className="departures">
+            {homeIsNewer ? (
+              // Not a button: in public, a finished stake has no details to open.
+              <p className="last" key={docked.key}>
+                <ShipArt ship={docked} />
+                <span><b>A {SHIP_CLASSES[docked.c]!.toLowerCase()} came home</b><small>{ago(now() - docked.at).replace('just', 'Just')}, after {span(docked.voyage)}</small></span>
+              </p>
+            ) : (
+            <button className="last" key={last.id} onClick={() => onShow(last)}>
+              <ShipArt ship={last} />
+              <span><b>{title(last)}</b> set sail {ago(now() - last.departedAt)}<small>{last.ghost ? 'Locked for over 10 years' : `Home on ${date(last.h)}`}</small></span>
+            </button>
+            )}
+            <button className="all" onClick={() => onPlace('news')}>News</button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

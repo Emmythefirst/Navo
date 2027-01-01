@@ -254,6 +254,28 @@ test('claiming gives a ship a new id, so an old sighting leads nowhere', async (
   await app.close();
 });
 
+test('the lookout finds a ship of the kind asked for, and never a claimed one', async () => {
+  const { reader, captains, fleet } = setup();
+  ledger = [
+    stake(1, { amount: '5.0000000', wallet: 'GMINE' }),
+    stake(2, { amount: '250000.0000000' }),
+    stake(3, { amount: '250000.0000000', homeAt: now() + 50 * 366 * 86_400 }),
+    stake(4, { amount: '40.0000000', homeAt: now() - 10 }),
+  ];
+  people = { mine: person('u1', 'ada', 'GMINE') };
+  await reader.catchUp();
+  const app = await buildApp({ store, fleet, reader, captains, feed: new LiveFeed() });
+  const spot = async (what: string) => (await app.inject(`/api/ships/spot?what=${what}`));
+  assert.equal((await spot('0')).json().amount, '5');
+  assert.equal((await spot('5')).json().ghost, undefined);
+  assert.equal((await spot('ghost')).json().ghost, 1);
+  assert.equal((await spot('1')).statusCode, 404, 'a ship already home is not at sea');
+  assert.equal((await spot('biggest')).statusCode, 400);
+  await captains.signIn('mine');
+  assert.equal((await spot('0')).statusCode, 404, 'claimed ships are left alone');
+  await app.close();
+});
+
 test('a captain stays unnamed until they choose otherwise, and can change their mind', async () => {
   const { app, as, fleet } = await claimed();
   assert.ok(!(await everythingPublic(app, fleet)).includes('ada'));

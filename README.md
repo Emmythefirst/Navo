@@ -8,6 +8,7 @@ Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real 
 
 - The live sea: every stake at sea, new ones arriving seconds after they reach the ledger, no sign-in needed
 - Homecomings: a ship sails in and docks at the moment its lock ends
+- A harbour to explore: signposts open the ships that are home, the latest real arrivals and departures, and a lookout that sails you to any kind of ship
 - The same ships as a plain list, for screen readers and phones without WebGL
 - Find your ship: sign in with Pi to see your own stakes, past voyages and any Pi waiting to be collected
 
