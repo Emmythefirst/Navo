@@ -91,7 +91,7 @@ function Since({ me, onSea, onIsland }: { me: Me; onSea: (s: OwnShip) => void; o
   if (!news.length) return null;
   return (
     <section className="since">
-      <h3>Since you were last here</h3>
+      <h2>Since you were last here</h2>
       <ul className="mine">
         {news.map(({ words, ship, island }) => {
           const body = (
