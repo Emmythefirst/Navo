@@ -52,6 +52,7 @@ export function publish(row: ShipRow, now = Date.now() / 1000): ShipDetail {
     ...(isGhost(row.departed_at, row.home_at) ? { ghost: 1 as const } : {}),
     ...(claimed ? { claimed: 1 as const } : {}),
     ...(claimed && row.captain ? { captain: row.captain } : {}),
+    ...(claimed && row.flag ? { f: row.flag } : {}),
     amount: claimed ? null : trimAmount(row.amount),
     departedAt: claimed ? monthStart(row.departed_at) : row.departed_at,
     status: statusOf(claimed ? null : row.collected_at, h, now),
@@ -69,6 +70,7 @@ export function reveal(row: ShipRow, now = Date.now() / 1000): OwnShip {
     h: row.home_at,
     ...(isGhost(row.departed_at, row.home_at) ? { ghost: 1 as const } : {}),
     claimed: 1,
+    ...(row.flag ? { f: row.flag } : {}),
     amount: trimAmount(row.amount),
     departedAt: row.departed_at,
     status: statusOf(row.collected_at, row.home_at, now),
@@ -76,8 +78,8 @@ export function reveal(row: ShipRow, now = Date.now() / 1000): OwnShip {
   };
 }
 
-export const onTheSea = ({ id, x, c, s, h, ghost, claimed }: ShipDetail): SeaShip => ({
-  id, x, c, s, h, ...(ghost ? { ghost } : {}), ...(claimed ? { claimed } : {}),
+export const onTheSea = ({ id, x, c, s, h, ghost, claimed, f }: ShipDetail): SeaShip => ({
+  id, x, c, s, h, ...(ghost ? { ghost } : {}), ...(claimed ? { claimed } : {}), ...(f ? { f } : {}),
 });
 
 const comingHome = ({ x, c, s, h, ghost, departedAt }: ShipDetail): Homecoming => ({

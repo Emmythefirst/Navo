@@ -3,13 +3,14 @@ import type { ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import compress from '@fastify/compress';
 import statics from '@fastify/static';
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import type { LiveSnapshot, ShipDetail, Stats } from '../shared/api.ts';
 import { SHIP_CLASSES } from '../shared/world.ts';
 import type { Captains } from './captains.ts';
 import type { Store } from './db.ts';
 import { type Fleet, publish } from './fleet.ts';
 import { NotSignedIn } from './pi.ts';
+import { type Purchases, Refused } from './purchases.ts';
 import type { Reader } from './reader.ts';
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url));
@@ -49,6 +50,8 @@ interface Parts {
   reader: Pick<Reader, 'ready' | 'readAt'>;
   feed: LiveFeed;
   captains: Captains;
+  /** Missing when there is no Pi API key. */
+  purchases?: Purchases | undefined;
   /** What Pi asks a site to show at /validation-key.txt to prove who owns it. */
   validationKey?: string | undefined;
   /** Railway's proxy puts the visitor's real address in a header. Anywhere else that header proves nothing. */
@@ -176,16 +179,20 @@ export async function buildApp(parts: Parts) {
 
   // ---- captains: everything below needs a sign-in ----
 
-  const tries = new Map<string, number[]>();
-  /** Ten sign-ins a minute from one place is plenty for a person. */
-  const tooMany = (ip: string) => {
-    const now = Date.now();
-    if (tries.size > 10_000) tries.clear();
-    const recent = (tries.get(ip) ?? []).filter((t) => now - t < 60_000);
-    recent.push(now);
-    tries.set(ip, recent);
-    return recent.length > 10;
+  /** Counts tries a minute from one place. */
+  const limit = (most: number) => {
+    const tries = new Map<string, number[]>();
+    return (ip: string) => {
+      const now = Date.now();
+      if (tries.size > 10_000) tries.clear();
+      const recent = (tries.get(ip) ?? []).filter((t) => now - t < 60_000);
+      recent.push(now);
+      tries.set(ip, recent);
+      return recent.length > most;
+    };
   };
+  const tooManySignIns = limit(10);
+  const tooManyPayments = limit(40);
   const addressOf = (req: FastifyRequest) => {
     const real = req.headers['x-real-ip'];
     return parts.onRailway && typeof real === 'string' ? real : req.ip;
@@ -200,6 +207,7 @@ export async function buildApp(parts: Parts) {
 
   app.setErrorHandler((e: Error & { statusCode?: number }, _req, reply) => {
     if (e instanceof NotSignedIn) return reply.code(401).send({ error: e.message });
+    if (e instanceof Refused) return reply.code(409).send({ error: e.message });
     if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: e.message });
     console.error('request failed:', e.message);
     return reply.code(502).send({ error: 'Something on our side did not answer. Try again in a moment.' });
@@ -215,7 +223,7 @@ export async function buildApp(parts: Parts) {
     },
     async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (tooMany(addressOf(req))) return reply.code(429).send({ error: 'Too many tries. Wait a minute, then try again.' });
+      if (tooManySignIns(addressOf(req))) return reply.code(429).send({ error: 'Too many tries. Wait a minute, then try again.' });
       return captains.signIn(req.body.accessToken);
     },
   );
@@ -241,6 +249,39 @@ export async function buildApp(parts: Parts) {
     await captains.forget(await captainOf(req));
     return reply.code(204).send();
   });
+
+  app.put<{ Params: { id: number }; Body: { ship: string | null } }>(
+    '/api/me/flags/:id',
+    {
+      schema: {
+        params: { type: 'object', properties: { id: { type: 'integer', minimum: 1 } } },
+        body: { type: 'object', required: ['ship'], properties: { ship: { type: ['string', 'null'], maxLength: 40 } } },
+      },
+    },
+    async (req, reply) => {
+      const id = await captainOf(req);
+      if (!(await captains.fly(id, req.params.id, req.body.ship))) return reply.code(404).send({ error: 'That flag or ship is not yours, or the ship is already home.' });
+      return reply.header('Cache-Control', 'no-store').send(await captains.me(id));
+    },
+  );
+
+  const { purchases } = parts;
+  if (purchases) {
+    const params = { type: 'object', properties: { id: { type: 'string', pattern: '^[A-Za-z0-9_-]{6,80}$' } } };
+    const preHandler = async (req: FastifyRequest, reply: FastifyReply) => {
+      if (tooManyPayments(addressOf(req))) return reply.code(429).send({ error: 'Too many tries. Wait a minute, then try again.' });
+    };
+    app.post<{ Params: { id: string } }>('/api/payments/:id/approve', { preHandler, schema: { params } }, async (req, reply) => {
+      await purchases.approve(await captainOf(req), req.params.id);
+      return reply.code(204).send();
+    });
+    // No sign-in needed: it only ever finishes what Pi says is true, for the person Pi says paid.
+    app.post<{ Params: { id: string }; Body: { txid?: string } }>(
+      '/api/payments/:id/settle',
+      { preHandler, schema: { params, body: { type: 'object', properties: { txid: { type: 'string', pattern: '^[A-Za-z0-9]{10,128}$' } } } } },
+      async (req) => ({ status: await purchases.settle(req.params.id, req.body.txid) }),
+    );
+  }
 
   app.delete('/api/session', async (req, reply) => {
     const session = sessionOf(req);

@@ -3,7 +3,8 @@ import { Captains } from './captains.ts';
 import { Store } from './db.ts';
 import { Fleet } from './fleet.ts';
 import { pastVoyages, readPage, stakesOf } from './ledger.ts';
-import { pi } from './pi.ts';
+import { pi, piPayments } from './pi.ts';
+import { Purchases } from './purchases.ts';
 import { Reader } from './reader.ts';
 
 const url = process.env.DATABASE_URL;
@@ -17,13 +18,24 @@ const feed = new LiveFeed();
 const reader = new Reader({ store, fleet, readPage, onLeft: (ship) => feed.send('left', ship) });
 await reader.load();
 
-const captains = new Captains({ store, fleet, pi, ledger: { stakesOf, pastVoyages } });
+const key = process.env.PI_NETWORK_API_KEY?.trim();
+const price = Number(process.env.FLAG_PRICE ?? 1);
+if (!(price > 0)) throw new Error('FLAG_PRICE must be a number of Pi above 0.');
+const captains = new Captains({
+  store,
+  fleet,
+  pi,
+  ledger: { stakesOf, pastVoyages },
+  ...(key ? { shop: { price, testPi: process.env.PI_TESTNET === 'true' } } : {}),
+});
+const purchases = key ? new Purchases({ store, captains, payments: piPayments(key), price }) : undefined;
 const app = await buildApp({
   store,
   fleet,
   reader,
   feed,
   captains,
+  purchases,
   validationKey: process.env.PI_VALIDATION_KEY?.trim(),
   onRailway: !!process.env.RAILWAY_ENVIRONMENT_ID,
 });
@@ -40,6 +52,8 @@ const sendStats = () => {
 };
 // Also keeps idle connections open through proxies.
 const beat = setInterval(sendStats, 10_000);
+
+const openPayments = setInterval(() => void purchases?.finishOpen().catch((e) => console.error('open payments:', e.message)), 60_000);
 
 let watched = Date.now() / 1000;
 const harbour = setInterval(() => {
@@ -58,6 +72,7 @@ async function close() {
   closing = true;
   clearInterval(beat);
   clearInterval(harbour);
+  clearInterval(openPayments);
   reader.halt();
   feed.end();
   await app.close();

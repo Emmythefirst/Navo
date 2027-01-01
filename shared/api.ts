@@ -1,3 +1,5 @@
+import type { Letter } from './flags.ts';
+
 // Everything the server is allowed to say about a ship. There is no wallet and no ledger id here.
 export interface SeaShip {
   id: string;
@@ -9,6 +11,8 @@ export interface SeaShip {
   /** home time, epoch seconds */
   h: number;
   ghost?: 1;
+  /** the letter of the flag its captain flies */
+  f?: Letter;
   /** Someone has proved this ship is theirs, so its amount and exact dates are private. */
   claimed?: 1;
 }
@@ -82,7 +86,20 @@ export interface Me {
   ships: OwnShip[];
   /** false while older voyages are still being read from the ledger */
   historyRead: boolean;
+  flags: OwnFlag[];
+  /** Null when this server cannot take payments. */
+  shop: { price: number; testPi: boolean } | null;
 }
+
+export interface OwnFlag {
+  id: number;
+  letter: Letter;
+  /** the ship it flies from, or null while it is put away */
+  ship: string | null;
+}
+
+/** Where a payment has got to. */
+export type Settled = 'paid' | 'waiting' | 'cancelled';
 
 export interface SignedIn {
   session: string;

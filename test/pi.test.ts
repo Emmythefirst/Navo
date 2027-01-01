@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { NotSignedIn, pi } from '../server/pi.ts';
+import { NotSignedIn, pi, piPayments } from '../server/pi.ts';
 
 const A = `G${'A'.repeat(55)}`;
 const B = `G${'B'.repeat(55)}`;
@@ -49,4 +49,22 @@ test('says why there is no wallet, and ignores anything that is not an address',
 test('a fault at Pi is not mistaken for having no wallet', async () => {
   answers({ '/v2/user_wallets': [500, {}], '/v2/user_migrated_wallets': [500, {}] });
   await assert.rejects(pi.wallets('t'));
+});
+
+test('a payment is read with the app\'s own key, and its fields are taken from Pi', async () => {
+  const seen = answers({
+    '/v2/payments/p1': [200, {
+      identifier: 'p1', user_uid: 'u1', amount: 1, metadata: { item: 'flag:K' }, from_address: A, direction: 'user_to_app', network: 'Pi Testnet',
+      status: { developer_approved: true, transaction_verified: true, developer_completed: false, cancelled: false, user_cancelled: false },
+      transaction: { txid: 'abc', verified: true, _link: 'x' },
+    }],
+    '/v2/payments/p1/complete': [400, { error: 'no' }],
+  });
+  const pay = piPayments('secret');
+  assert.deepEqual(await pay.get('p1'), {
+    uid: 'u1', amount: 1, item: 'flag:K', direction: 'user_to_app', network: 'Pi Testnet', from: A, txid: 'abc',
+    verified: true, approved: true, completed: false, cancelled: false,
+  });
+  await assert.rejects(pay.complete('p1', 'abc'), /400/);
+  assert.deepEqual(seen, ['/v2/payments/p1 Key secret', '/v2/payments/p1/complete Key secret']);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Me, OwnShip } from '../../shared/api.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
+import { Flags } from './Flags.tsx';
 import { ShipArt } from './ShipArt.tsx';
 import { count, date, pi, span } from './format.ts';
 import { now } from './live.ts';
@@ -121,7 +122,7 @@ function Settings({ me }: { me: Me }) {
       </div>
       {sure && (
         <div className="sure" role="alertdialog" aria-label="Release my ships">
-          <p>This deletes your name and wallet from Navo. Your ships sail on with no captain, and their amounts show again, as they do for any unclaimed ship. Your Pi is not affected.</p>
+          <p>This deletes your name and wallet from Navo. Your ships sail on with no captain, and their amounts show again, as they do for any unclaimed ship. Your Pi is not affected.{me.flags.length > 0 && ' The flags you bought go too, and cannot be brought back.'}</p>
           <div className="exits">
             <button className="red" onClick={() => void captain.forget()}>Release them</button>
             <button onClick={() => setSure(false)} autoFocus>Keep them</button>
@@ -180,6 +181,7 @@ export function MeScreen({ onSea }: { onSea: (ship: OwnShip) => void }) {
           <Ships ships={sea} onSea={onSea} />
         </section>
       )}
+      <Flags me={me} onSea={onSea} />
       {(finished.length > 0 || !me.historyRead) && me.wallets.length > 0 && (
         <section>
           <h3>Finished voyages</h3>

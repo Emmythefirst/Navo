@@ -65,3 +65,52 @@ export const pi = {
   },
 };
 export type Pi = typeof pi;
+
+/** The parts of Pi's payment record that we use. */
+export interface PiPayment {
+  uid: string;
+  amount: number;
+  item: unknown;
+  direction: string;
+  network: string;
+  from: string | null;
+  txid: string | null;
+  /** Pi has found the transaction on the ledger, and it matches */
+  verified: boolean;
+  approved: boolean;
+  completed: boolean;
+  cancelled: boolean;
+}
+
+/** Payments are ours to approve and complete, so these calls use the app's own key, never a user's token. */
+export function piPayments(key: string) {
+  const call = async (method: 'GET' | 'POST', id: string, step = '', body?: unknown): Promise<PiPayment> => {
+    const res = await fetch(`${API}/v2/payments/${encodeURIComponent(id)}${step}`, {
+      method,
+      headers: { Authorization: `Key ${key}`, ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+      ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const p = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok) throw new Error(`Pi answered ${res.status} to ${method} payment${step}${p?.error ? ` (${p.error})` : ''}`);
+    return {
+      uid: String(p.user_uid),
+      amount: Number(p.amount),
+      item: p.metadata?.item,
+      direction: String(p.direction),
+      network: String(p.network ?? ''),
+      from: /^G[A-Z2-7]{55}$/.test(p.from_address) ? p.from_address : null,
+      txid: typeof p.transaction?.txid === 'string' ? p.transaction.txid : null,
+      verified: p.transaction?.verified === true || p.status?.transaction_verified === true,
+      approved: p.status?.developer_approved === true,
+      completed: p.status?.developer_completed === true,
+      cancelled: p.status?.cancelled === true || p.status?.user_cancelled === true,
+    };
+  };
+  return {
+    get: (id: string) => call('GET', id),
+    approve: (id: string) => call('POST', id, '/approve'),
+    complete: (id: string, txid: string) => call('POST', id, '/complete', { txid }),
+  };
+}
+export type PiPayments = ReturnType<typeof piPayments>;

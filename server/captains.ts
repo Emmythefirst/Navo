@@ -15,6 +15,8 @@ interface Parts {
   fleet: Fleet;
   pi: Pi;
   ledger: { stakesOf: typeof stakesOf; pastVoyages: typeof pastVoyages };
+  /** set when this server can take payments */
+  shop?: Me['shop'];
 }
 
 /** Everything about people: proving who they are, and showing them their own ships. */
@@ -30,24 +32,37 @@ export class Captains {
   }
 
   async signIn(piToken: string): Promise<SignedIn> {
-    const { store, fleet, pi } = this.p;
+    const { store, pi } = this.p;
     const user = await pi.user(piToken);
     const { addresses, access } = await pi.wallets(piToken);
     const captain = await store.captainFor(user.uid, user.username, addresses);
     this.access.set(captain.id, access);
 
-    for (const address of addresses) {
-      const old = await store.claimWallet(captain.id, address, 'pi');
-      fleet.remove(old);
-      // If the ledger is slow, show what we already have rather than nothing.
-      await this.refresh(address).catch((e) => console.error('reading a captain\'s stakes failed:', e.message));
-      await this.reload(address);
-      void this.readPast(address);
-    }
+    for (const address of addresses) await this.claim(captain.id, address, 'pi');
 
     const session = randomBytes(32).toString('base64url');
     await store.startSession(captain.id, hash(session), seconds() + SESSION_DAYS * 86_400);
     return { session, me: (await this.me(captain.id))! };
+  }
+
+  /** Call only with an address this person has proved is theirs. */
+  async claim(captainId: number, address: string, provenBy: 'pi' | 'payment') {
+    this.p.fleet.remove(await this.p.store.claimWallet(captainId, address, provenBy));
+    // If the ledger is slow, show what we already have rather than nothing.
+    await this.refresh(address).catch((e) => console.error('reading a captain\'s stakes failed:', e.message));
+    await this.reload(address);
+    void this.readPast(address);
+  }
+
+  /** Puts all of a captain's ships on the public sea as they should now look. */
+  async reloadShips(captainId: number) {
+    for (const w of await this.p.store.walletsOf(captainId)) await this.reload(w.address);
+  }
+
+  async fly(captainId: number, flagId: number, shipId: string | null): Promise<boolean> {
+    const done = await this.p.store.flyFlag(captainId, flagId, shipId);
+    if (done) await this.reloadShips(captainId);
+    return done;
   }
 
   /** Asks the ledger about this wallet now, instead of waiting for the next sweep. */
@@ -109,12 +124,14 @@ export class Captains {
       walletAccess: wallets.length ? 'granted' : (this.access.get(captainId) ?? 'none-found'),
       ships: (await store.shipsOfCaptain(captainId)).map((r) => reveal(r)),
       historyRead: wallets.every((w) => !this.reading.has(w.address)),
+      flags: await store.flagsOf(captainId),
+      shop: this.p.shop ?? null,
     };
   }
 
   async setShowName(captainId: number, show: boolean) {
     await this.p.store.setShowName(captainId, show);
-    for (const w of await this.p.store.walletsOf(captainId)) await this.reload(w.address);
+    await this.reloadShips(captainId);
   }
 
   async forget(captainId: number) {

@@ -1,4 +1,5 @@
 import type { OwnShip, ShipDetail } from '../../shared/api.ts';
+import { FLAG_NAMES } from '../../shared/flags.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
 import type { Picked } from './App.tsx';
 import { Panel } from './Panel.tsx';
@@ -46,6 +47,7 @@ export function ShipPanel({ picked, onClose, onRetry, onFind }: { picked: Picked
               <p>
                 {isOwn(ship) || !ship.claimed ? `${ship.ghost ? `Ghost ${SHIP_CLASSES[ship.c]!.toLowerCase()}` : SHIP_CLASSES[ship.c]}. ` : ''}
                 {isOwn(ship) ? 'Yours.' : ship.captain ? `Captain ${ship.captain}` : ship.claimed ? 'Its captain prefers not to be named.' : 'Captain unknown.'}
+                {ship.f && ` Flying ${ship.f}, ${FLAG_NAMES[ship.f]}.`}
               </p>
             </div>
           </div>

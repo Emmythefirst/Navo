@@ -11,8 +11,9 @@ Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real 
 - A harbour to explore: signposts open the ships that are home, the latest real arrivals and departures, and a lookout that sails you to any kind of ship
 - The same ships as a plain list, for screen readers and phones without WebGL
 - Find your ship: sign in with Pi to see your own stakes, past voyages and any Pi waiting to be collected
+- Fly a flag: pay once in Pi for a signal flag, one for each letter, and everyone at sea sees it on your ship. It is only for show. This has been tested against a stand-in for Pi's payment service, not with a real payment yet
 
-The flag payment and islands come next.
+Islands come next.
 
 ## Run it
 
@@ -31,10 +32,11 @@ Open http://localhost:8787. The first start reads the whole ledger, about 77,000
 
 To work on the app with live reload, run `npm run dev:server` and `npm run dev:web` side by side and open http://localhost:5173.
 
-Tests use a separate database:
+Tests use their own databases:
 
 ```
 docker exec navo-db createdb -U navo navo_test
+docker exec navo-db createdb -U navo navo_test_payments
 npm test
 ```
 
@@ -51,6 +53,9 @@ The app needs a host that never sleeps, because it reads the ledger all day, and
    | `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS` | `10` |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15` |
    | `PI_VALIDATION_KEY` | what Pi gives you when you verify the address (later) |
+   | `PI_NETWORK_API_KEY` | your app's API key, for selling flags (later). Without it the shop stays closed |
+   | `PI_TESTNET` | `true` while the app takes Test Pi |
+   | `FLAG_PRICE` | what a flag costs, in Pi. `1` if left out |
 
 3. In the service settings, set the healthcheck path to `/api/health`, keep it at one replica with Serverless off, and generate a domain.
 
@@ -63,5 +68,6 @@ Pi ledger -> reader -> PostgreSQL -> API and live updates -> app
 - `server/reader.ts` asks the ledger for new stakes every 5 seconds. Every 6 hours it walks the whole ledger to find stakes that have been collected, because those vanish without notice.
 - `server/fleet.ts` turns a stored stake into what the public may see. Wallet addresses and ledger ids never leave the server; each ship gets a random id of its own.
 - `server/captains.ts` proves which ships are whose. The server asks Pi which wallets belong to a sign-in; it never trusts an address sent by the phone. A claimed ship shows only its class and month in public, under a new id.
+- `server/purchases.ts` sells flags. It asks Pi what each payment really is, hands the flag over only after Pi has completed the payment, and finishes payments whose phone went quiet.
 - `shared/world.ts` is the map: how time until home becomes distance from the harbour.
 - `web/src/sea/engine.ts` draws the sea with PixiJS.

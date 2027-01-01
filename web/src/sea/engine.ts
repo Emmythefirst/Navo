@@ -3,7 +3,9 @@ import { Application, Container, Graphics, Sprite, Text, Texture, TilingSprite }
 import type { Homecoming, SeaShip, ShipDetail } from '../../../shared/api.ts';
 import { unpackOverview } from '../../../shared/overview.ts';
 import { TILE, WORLD_H, WORLD_W, secondsToY } from '../../../shared/world.ts';
-import { type Art, GHOSTS, HARBOUR, LAND, SHIPS, TOWN, TOWN_ABOVE, WHALE_BELOW, dataUrl } from '../art.ts';
+import type { Letter } from '../../../shared/flags.ts';
+import { type Art, GHOSTS, HARBOUR, LAND, MASTS, SHIPS, TOWN, TOWN_ABOVE, WHALE_BELOW, dataUrl } from '../art.ts';
+import { POLE, poleSvg } from '../flags.ts';
 import { ago, span, title } from '../format.ts';
 import { getJson, now } from '../live.ts';
 import { PLACES, PLACE_FOOT, PLACE_TOP, type PlaceId } from '../places.ts';
@@ -42,6 +44,7 @@ interface Afloat {
   sprite: Sprite | null;
   /** whales only: the shape below the water and the ring it makes when it breaks the surface */
   below?: { shadow: Sprite; ripple: Sprite };
+  flag?: Sprite;
   /** belongs to the person looking */
   mine?: { label: Text | null };
 }
@@ -215,6 +218,7 @@ export class SeaEngine {
   private dockings: Docking[] = [];
   private homeQueue: Homecoming[] = [];
   private readonly deep = new Container();
+  private readonly cloths = new Map<Letter, Texture>();
   private whaleBelow!: Texture;
   private ripple!: Texture;
 
@@ -422,7 +426,7 @@ export class SeaEngine {
     for (const l of this.launches) if (l.ship.id === ship.id) l.y = Infinity;
     const zoom = Math.max(this.view.zoom, 1.5);
     // A little above the middle, to stay clear of the panel.
-    this.flyTo({ x: ship.x, zoom, y: secondsToY(ship.h - now()) - (this.h * 0.62) / zoom });
+    this.flyTo({ x: ship.x, zoom, y: secondsToY(ship.h - now()) - (this.h * 0.56) / zoom });
     this.add([ship]);
   }
 
@@ -437,6 +441,7 @@ export class SeaEngine {
     for (const ship of ships) {
       const old = this.afloat.get(ship.id);
       if (old?.mine) {
+        if (old.ship.f !== ship.f) this.release(old); // drawn again with its new flag
         old.ship = ship;
         continue;
       }
@@ -601,7 +606,12 @@ export class SeaEngine {
 
   private add(ships: SeaShip[]) {
     for (const ship of ships) {
-      if (!this.afloat.has(ship.id)) {
+      const old = this.afloat.get(ship.id);
+      if (old && !old.mine && old.ship.f !== ship.f) {
+        this.release(old);
+        old.ship = ship;
+      }
+      if (!old) {
         this.afloat.set(ship.id, { ship, y: secondsToY(ship.h - now()), phase: phaseOf(ship.id), sprite: null });
       }
     }
@@ -628,11 +638,49 @@ export class SeaEngine {
       a.mine.label?.destroy();
       a.mine.label = null;
     }
+    a.flag?.destroy();
+    delete a.flag;
     a.below?.shadow.destroy();
     a.below?.ripple.destroy();
     delete a.below;
     this.pool.push(a.sprite);
     a.sprite = null;
+  }
+
+  private hoist(a: Afloat, letter: Letter) {
+    const flag = new Sprite();
+    flag.anchor.set(2 / POLE.w, 1);
+    a.flag = flag;
+    this.fleet.addChild(flag);
+    const ready = this.cloths.get(letter);
+    if (ready) flag.texture = ready;
+    else {
+      void drawTexture({ ...POLE, waterline: 1, svg: poleSvg(letter) }, 3).then((cloth) => {
+        this.cloths.set(letter, cloth);
+        if (a.flag === flag) flag.texture = cloth;
+      });
+    }
+  }
+
+  /** Keeps the flag on top of its mast while the ship bobs, turns and dives. */
+  private flutter(a: Afloat, sprite: Sprite) {
+    const flag = a.flag!;
+    const art = SHIPS[a.ship.c]!;
+    const mast = MASTS[a.ship.c]!;
+    const wide = sprite.texture.width * sprite.scale.x; // negative while it sails the other way
+    const dx = (mast.x / art.w - 0.5) * wide;
+    const dy = (mast.y / art.h - art.waterline) * sprite.texture.height * sprite.scale.y;
+    const cos = Math.cos(sprite.rotation);
+    const sin = Math.sin(sprite.rotation);
+    flag.position.set(sprite.x + dx * cos - dy * sin, sprite.y + dx * sin + dy * cos);
+    const full = (sprite.texture.width * sprite.scale.y) / art.w;
+    const tall = Math.max(mast.h * full, 17 / this.view.zoom);
+    const k = tall / flag.texture.height;
+    flag.scale.set(k * clamp(wide / (art.w * full || 1), -1, 1), k);
+    flag.skew.y = this.o.still ? 0 : Math.sin(this.clock * 4 + a.phase) * 0.1;
+    flag.zIndex = sprite.zIndex + 0.5;
+    flag.alpha = sprite.alpha;
+    flag.visible = sprite.visible && flag.texture !== Texture.EMPTY;
   }
 
   private startLaunch() {
@@ -827,6 +875,7 @@ export class SeaEngine {
           a.mine.label.anchor.y = 1;
           this.fleet.addChild(a.mine.label);
         }
+        if (a.ship.f) this.hoist(a, a.ship.f);
         if (a.ship.c === 5) {
           const below = { shadow: new Sprite(this.whaleBelow), ripple: new Sprite(this.ripple) };
           below.shadow.anchor.set(0.5);
@@ -997,9 +1046,10 @@ export class SeaEngine {
         sprite.scale.y *= k;
         sprite.zIndex = 9e4 - a.y;
         a.mine.label.scale.set(1 / this.view.zoom);
-        a.mine.label.position.set(sprite.x, sprite.y - (w * k * art.h * art.waterline) / art.w - 3 / this.view.zoom);
+        a.mine.label.position.set(sprite.x, sprite.y - (w * k * art.h * art.waterline) / art.w - 3 / this.view.zoom - (a.ship.f ? Math.max((w * k * MASTS[a.ship.c]!.h) / art.w, 17 / this.view.zoom) : 0));
         a.mine.label.zIndex = 1e6;
       }
+      if (a.flag) this.flutter(a, sprite);
       if (a.ship.id === this.selected) this.circle(sprite, w);
     }
   }

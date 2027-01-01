@@ -1,12 +1,27 @@
-import type { Me, SignedIn } from '../../shared/api.ts';
+import type { Me, Settled, SignedIn } from '../../shared/api.ts';
+import { FLAG_NAMES, type Letter, flagItem } from '../../shared/flags.ts';
 
 const SDK = 'https://sdk.minepi.com/pi-sdk.js';
 const KEY = 'navo-session';
 const sandbox = import.meta.env.VITE_PI_SANDBOX === 'true';
 
+/** The little of Pi's payment record that the phone needs. The server asks Pi for the rest. */
+interface OpenPayment {
+  identifier: string;
+  transaction?: { txid: string } | null;
+}
 interface PiSdk {
   init(options: { version: string; sandbox?: boolean }): Promise<void> | void;
-  authenticate(scopes: string[], onIncompletePayment: () => void): Promise<{ accessToken: string }>;
+  authenticate(scopes: string[], onIncompletePayment: (payment: OpenPayment) => void): Promise<{ accessToken: string }>;
+  createPayment(
+    payment: { amount: number; memo: string; metadata: { item: string } },
+    on: {
+      onReadyForServerApproval: (id: string) => void;
+      onReadyForServerCompletion: (id: string, txid: string) => void;
+      onCancel: (id: string) => void;
+      onError: (error: Error, payment?: OpenPayment) => void;
+    },
+  ): void;
 }
 declare global {
   interface Window {
@@ -51,10 +66,14 @@ export interface MeState {
   error: string | null;
   /** true from signing in until the captain moves on, so the first meeting can be special */
   fresh: boolean;
+  /** how far a purchase has got */
+  buying: 'opening' | 'paying' | 'finishing' | null;
+  /** how the last purchase ended */
+  sale: { good: boolean; words: string } | null;
 }
 
 class Captain {
-  state: MeState = { status: 'out', me: null, error: null, fresh: false };
+  state: MeState = { status: 'out', me: null, error: null, fresh: false, buying: null, sale: null };
   private readonly watchers = new Set<() => void>();
   private session: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -92,7 +111,7 @@ class Captain {
     this.set({ status: 'signing-in', error: null });
     try {
       const pi = await loadPi();
-      const { accessToken } = await pi.authenticate(['username', 'wallet_address'], () => {}).catch((e) => {
+      const { accessToken } = await pi.authenticate(['username', 'wallet_address'], (p) => void (this.loose = p)).catch((e) => {
         console.error('Pi sign-in stopped:', e);
         throw new Shown('Sign-in stopped before it finished. Try again, and allow Navo to see your wallet address.');
       });
@@ -106,6 +125,7 @@ class Captain {
       const { session, me } = body as SignedIn;
       this.remember(session);
       this.set({ status: 'in', me, fresh: true });
+      void this.tidy();
       this.waitForHistory();
     } catch (e) {
       this.set({ status: 'out', error: e instanceof Shown ? e.message : 'Navo could not be reached. Check your connection and try again.' });
@@ -150,17 +170,119 @@ class Captain {
     }
   }
 
+  // ---- buying a flag ----
+
+  /** A payment from an earlier visit that Pi says was never finished. */
+  private loose: OpenPayment | null = null;
+
+  private async tidy() {
+    const open = this.loose;
+    this.loose = null;
+    if (open && (await this.settle(open.identifier, open.transaction?.txid, 2)) === 'paid') {
+      this.set({ sale: { good: true, words: 'Your last payment is finished, and your flag is here.' } });
+      await this.reload();
+    }
+  }
+
+  private async post(path: string, body: unknown = {}) {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.session}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const answer = res.status === 204 ? {} : await res.json().catch(() => ({}));
+    if (res.status === 409 || res.status === 429) throw new Shown(answer.error);
+    if (!res.ok) throw new Error(`${path} answered ${res.status}`);
+    return answer;
+  }
+
+  /** Safe to repeat: the server hands a flag over once per payment. */
+  private async settle(id: string, txid: string | undefined, tries: number): Promise<Settled> {
+    for (let i = 1; ; i += 1) {
+      try {
+        const { status } = (await this.post(`/api/payments/${id}/settle`, txid ? { txid } : {})) as { status: Settled };
+        if (status !== 'waiting' || i >= tries) return status;
+      } catch (e) {
+        console.error('finishing a payment failed:', e);
+        if (i >= tries) return 'waiting';
+      }
+      await new Promise((done) => setTimeout(done, 1500 * i));
+    }
+  }
+
+  async buy(letter: Letter) {
+    const shop = this.state.me?.shop;
+    if (!shop || this.state.buying) return;
+    this.set({ buying: 'opening', sale: null });
+    try {
+      const pi = await loadPi();
+      // Permission to ask for payments is requested here, and not a moment earlier.
+      await pi.authenticate(['username', 'payments'], (p) => void (this.loose = p)).catch((e) => {
+        console.error('Pi payment permission stopped:', e);
+        throw new Shown('Pi did not open the payment. Nothing was paid.');
+      });
+      await this.tidy();
+      const end = await new Promise<Settled>((done, fail) => {
+        pi.createPayment(
+          { amount: shop.price, memo: `Flag ${letter} (${FLAG_NAMES[letter]}) for your Navo ship`, metadata: { item: flagItem(letter) } },
+          {
+            onReadyForServerApproval: (id) => {
+              this.set({ buying: 'paying' });
+              this.post(`/api/payments/${id}/approve`).catch((e) => {
+                console.error('approving failed:', e);
+                fail(e instanceof Shown ? e : new Shown('Navo could not confirm this payment in time. Nothing was paid. Close the Pi window and try again.'));
+              });
+            },
+            onReadyForServerCompletion: (id, txid) => {
+              this.set({ buying: 'finishing' });
+              void this.settle(id, txid, 5).then(done);
+            },
+            onCancel: (id) => {
+              void this.settle(id, undefined, 1);
+              done('cancelled');
+            },
+            onError: (error, payment) => {
+              console.error('Pi payment failed:', error);
+              if (payment?.transaction?.txid) void this.settle(payment.identifier, payment.transaction.txid, 5).then(done);
+              else fail(new Shown('Pi could not make this payment. Nothing was paid.'));
+            },
+          },
+        );
+      });
+      if (end === 'waiting') setTimeout(() => void this.reload(), 90_000);
+      else if (end === 'paid') await this.reload();
+      this.set({
+        buying: null,
+        sale: {
+          paid: { good: true, words: `${letter} is up. Fair winds, captain.` },
+          waiting: { good: true, words: 'You have paid, and Pi is still confirming it. Your flag goes up by itself in a few minutes. Please do not pay again.' },
+          cancelled: { good: true, words: 'You stopped the payment. Nothing was paid.' },
+        }[end],
+      });
+    } catch (e) {
+      this.set({ buying: null, sale: { good: false, words: e instanceof Shown ? e.message : 'Something went wrong before the payment. Nothing was paid. Try again.' } });
+    }
+  }
+
+  async fly(flag: number, ship: string | null) {
+    try {
+      this.set({ me: await this.call('PUT', `/api/me/flags/${flag}`, { ship }), sale: null });
+    } catch {
+      if (this.session) this.set({ sale: { good: false, words: 'The flag did not move. Try again.' } });
+    }
+  }
+
   async signOut() {
     await this.call('DELETE', '/api/session').catch(() => {});
     this.remember(null);
-    this.set({ status: 'out', me: null, error: null, fresh: false });
+    this.set({ status: 'out', me: null, error: null, fresh: false, sale: null });
   }
 
   async forget() {
     try {
       await this.call('DELETE', '/api/me');
       this.remember(null);
-      this.set({ status: 'out', me: null, error: null, fresh: false });
+      this.set({ status: 'out', me: null, error: null, fresh: false, sale: null });
     } catch {
       if (this.session) this.set({ error: 'Your ships were not released. Try again.' });
     }

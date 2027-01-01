@@ -1,3 +1,6 @@
+import type { Letter } from '../../shared/flags.ts';
+import { POLE, poleInner } from './flags.ts';
+
 // Navo's own ship drawings: flat shapes in the colours of signal flags.
 export interface Art {
   w: number;
@@ -114,7 +117,29 @@ export const WHALE_BELOW: Art = {
 
 export const SHIPS = make(LIVE);
 export const GHOSTS = make(GHOST);
-export const artFor = (c: number, ghost?: number) => (ghost ? GHOSTS : SHIPS)[c]!;
+/** Where a flag's pole stands on each ship, and how tall pole and flag are, as drawn. */
+export const MASTS = [
+  { x: 46, y: 8, h: 34 },
+  { x: 50, y: 8, h: 38 },
+  { x: 82, y: 6, h: 42 },
+  { x: 76, y: 8, h: 50 },
+  { x: 98, y: 6, h: 60 },
+  { x: 104, y: 44, h: 72 },
+];
+export function artFor(c: number, ghost?: number, flag?: Letter): Art {
+  const art = (ghost ? GHOSTS : SHIPS)[c]!;
+  if (!flag) return art;
+  const { x, y, h } = MASTS[c]!;
+  const above = Math.max(0, h - y);
+  const inner = art.svg.replace(/^<svg[^>]*>|<\/svg>$/g, '');
+  const size = h / POLE.h;
+  return {
+    w: art.w,
+    h: art.h + above,
+    waterline: (art.waterline * art.h + above) / (art.h + above),
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${-above} ${art.w} ${art.h + above}" width="${art.w}" height="${art.h + above}">${inner}<g transform="translate(${x - 2 * size} ${y - h}) scale(${size})">${poleInner(flag)}</g></svg>`,
+  };
+}
 export const dataUrl = (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`;
 
 // ---- the harbour ----

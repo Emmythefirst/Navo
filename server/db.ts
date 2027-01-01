@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
+import type { Letter } from '../shared/flags.ts';
 import type { LedgerShip, PastVoyage } from './ledger.ts';
 
 // Epoch seconds fit in a JS number; some unlock dates are too far away for a Postgres timestamp.
@@ -43,6 +44,24 @@ create table if not exists sessions (
   expires_at bigint not null
 );
 alter table ships add column if not exists captain_id bigint references captains on delete set null;
+create table if not exists purchases (
+  payment_id text primary key,
+  captain_id bigint references captains on delete set null,
+  letter     text not null,
+  amount     numeric(20,7) not null,
+  network    text not null,
+  status     text not null default 'approved' check (status in ('approved', 'paid', 'cancelled')),
+  txid       text,
+  created_at bigint not null default extract(epoch from now())::bigint,
+  paid_at    bigint
+);
+create table if not exists flags (
+  id         bigserial primary key,
+  captain_id bigint not null references captains on delete cascade,
+  payment_id text not null unique references purchases,
+  letter     text not null,
+  ship_id    bigint unique references ships
+);
 create index if not exists ships_captain on ships (captain_id) where captain_id is not null;
 `;
 
@@ -56,10 +75,12 @@ export interface ShipRow {
   captain_id: number | null;
   /** only if that captain chose to be named */
   captain: string | null;
+  flag: Letter | null;
 }
 const SELECT = `select s.public_id, s.amount, s.departed_at, s.home_at, s.collected_at, s.captain_id,
-  case when c.show_name then c.username end as captain
-  from ships s left join captains c on c.id = s.captain_id`;
+  case when c.show_name then c.username end as captain, f.letter as flag
+  from ships s left join captains c on c.id = s.captain_id
+  left join flags f on f.ship_id = s.id and f.captain_id = s.captain_id`;
 /** A new random public id, made by the database. */
 const NEW_ID = `left(translate(encode(uuid_send(gen_random_uuid()), 'base64'), '+/', '-_'), 20)`;
 
@@ -68,6 +89,18 @@ export interface CaptainRow {
   pi_uid: string;
   username: string;
   show_name: boolean;
+}
+export interface PurchaseRow {
+  captain_id: number | null;
+  amount: string;
+  status: 'approved' | 'paid' | 'cancelled';
+}
+interface Sale {
+  paymentId: string;
+  captainId: number;
+  letter: Letter;
+  amount: number;
+  network: string;
 }
 export interface WalletRow {
   address: string;
@@ -282,6 +315,11 @@ export class Store {
          on conflict (address) do update set captain_id = excluded.captain_id, proven_by = excluded.proven_by, proven_at = excluded.proven_at`,
         [address, captainId, provenBy],
       );
+      // Another captain's flag comes down and stays theirs, put away.
+      await db.query(
+        'update flags f set ship_id = null from ships s where s.id = f.ship_id and s.wallet = $1 and f.captain_id <> $2',
+        [address, captainId],
+      );
       return { where: 'wallet = $1 and captain_id is distinct from $2', values: [address, captainId], captainId };
     });
   }
@@ -289,6 +327,8 @@ export class Store {
   /** Forgets a captain completely. Their ships go back to having no captain, under new ids again. */
   async forgetCaptain(captainId: number): Promise<string[]> {
     const old = await this.swapIds(async () => ({ where: 'captain_id = $1', values: [captainId], captainId: null }));
+    // The receipt stays, so that a payment can never be used twice, but nothing that leads to a person.
+    await this.pool.query('update purchases set txid = null where captain_id = $1', [captainId]);
     await this.pool.query('delete from captains where id = $1', [captainId]);
     return old;
   }
@@ -342,6 +382,96 @@ export class Store {
         now,
       ],
     );
+  }
+
+  // ---- flags ----
+
+  async captainByUid(uid: string): Promise<CaptainRow | null> {
+    return (await this.pool.query('select * from captains where pi_uid = $1', [uid])).rows[0] ?? null;
+  }
+
+  async purchase(paymentId: string): Promise<PurchaseRow | null> {
+    return (await this.pool.query('select captain_id, amount, status from purchases where payment_id = $1', [paymentId])).rows[0] ?? null;
+  }
+
+  async startPurchase({ paymentId, captainId, letter, amount, network }: Sale) {
+    await this.pool.query(
+      `insert into purchases (payment_id, captain_id, letter, amount, network) values ($1, $2, $3, $4, $5)
+       on conflict (payment_id) do nothing`,
+      [paymentId, captainId, letter, amount, network],
+    );
+  }
+
+  async cancelPurchase(paymentId: string) {
+    await this.pool.query(`update purchases set status = 'cancelled' where payment_id = $1 and status = 'approved'`, [paymentId]);
+  }
+
+  async openPurchases(since: number): Promise<string[]> {
+    const { rows } = await this.pool.query(
+      `select payment_id from purchases where status = 'approved' and created_at > $1
+       and created_at < extract(epoch from now()) - 60 order by created_at desc limit 50`,
+      [since],
+    );
+    return rows.map((r) => r.payment_id);
+  }
+
+  /** One payment gives one flag, however often this is called. False if it had already been given. */
+  async deliverFlag({ paymentId, captainId, letter, amount, network, txid }: Sale & { txid: string | null }): Promise<boolean> {
+    const isNew = await this.changing(async (db) => {
+      const { rowCount } = await db.query(
+        `insert into purchases (payment_id, captain_id, letter, amount, network, status, txid, paid_at)
+         values ($1, $2, $3, $4, $5, 'paid', $6, extract(epoch from now())::bigint)
+         on conflict (payment_id) do update set status = 'paid', txid = excluded.txid, paid_at = excluded.paid_at
+         where purchases.status <> 'paid'`,
+        [paymentId, captainId, letter, amount, network, txid],
+      );
+      if (rowCount) await db.query('insert into flags (captain_id, payment_id, letter) values ($1, $2, $3)', [captainId, paymentId, letter]);
+      return { result: !!rowCount, changed: !!rowCount };
+    });
+    if (isNew) await this.flyNewFlag(paymentId);
+    return isNew;
+  }
+
+  /** A new flag goes up on the captain's next ship home that has none yet. */
+  async flyNewFlag(paymentId: string) {
+    await this.changing(async (db) => {
+      const { rowCount } = await db.query(
+        `update flags f set ship_id = (
+           select s.id from ships s where s.captain_id = f.captain_id and s.collected_at is null
+           and s.home_at > extract(epoch from now()) and not exists (select 1 from flags o where o.ship_id = s.id)
+           order by s.home_at limit 1)
+         where payment_id = $1 and ship_id is null`,
+        [paymentId],
+      );
+      return { result: null, changed: !!rowCount };
+    });
+  }
+
+  async flagsOf(captainId: number): Promise<{ id: number; letter: Letter; ship: string | null }[]> {
+    const { rows } = await this.pool.query(
+      `select f.id, f.letter, s.public_id as ship from flags f
+       left join ships s on s.id = f.ship_id and s.captain_id = f.captain_id and s.collected_at is null and s.home_at > extract(epoch from now())
+       where f.captain_id = $1 order by f.id`,
+      [captainId],
+    );
+    return rows;
+  }
+
+  /** Moves a flag to one of the captain's own ships at sea, or puts it away. False if either is not theirs. */
+  async flyFlag(captainId: number, flagId: number, shipId: string | null): Promise<boolean> {
+    return this.changing(async (db) => {
+      const ship = shipId === null ? null : (await db.query(
+        `select id from ships where public_id = $1 and captain_id = $2 and collected_at is null and home_at > extract(epoch from now()) for update`,
+        [shipId, captainId],
+      )).rows[0]?.id;
+      if (ship === undefined) return { result: false, changed: false };
+      const mine = await db.query('select 1 from flags where id = $1 and captain_id = $2 for update', [flagId, captainId]);
+      if (!mine.rowCount) return { result: false, changed: false };
+      // One flag to a ship: whatever flew there comes down first.
+      if (ship !== null) await db.query('update flags set ship_id = null where ship_id = $1', [ship]);
+      await db.query('update flags set ship_id = $2 where id = $1', [flagId, ship]);
+      return { result: true, changed: true };
+    });
   }
 
   // ---- sessions: only a hash is stored, so a leaked table cannot sign anyone in ----
