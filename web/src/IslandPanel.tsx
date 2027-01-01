@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Docked, IslandRecord, Me, OwnShip, ShipDetail } from '../../shared/api.ts';
 import { STAGES, islandOf, stageOf } from '../../shared/islands.ts';
 import { SHIP_CLASSES } from '../../shared/world.ts';
@@ -9,6 +9,7 @@ import { count, date, pi } from './format.ts';
 import { islandSvg } from './islandArt.ts';
 import { getJson, now } from './live.ts';
 import { captain } from './me.ts';
+import { motion } from './motion.ts';
 
 interface Props {
   id: string;
@@ -112,6 +113,7 @@ export function IslandPanel({ id, me, onShow, onFind, onClose }: Props) {
   const [failed, setFailed] = useState(false);
   const [fresh, setFresh] = useState(false);
   const signedIn = !!me;
+  const title = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
     setFailed(false);
@@ -126,8 +128,8 @@ export function IslandPanel({ id, me, onShow, onFind, onClose }: Props) {
     <Panel label={island.name} className="place island" onClose={onClose}>
       <div className="inside">
         <Scene id={id} record={record} fresh={fresh} />
-        <h2>{island.name}</h2>
-        <p className="kind">{island.local ? `${island.local}. ` : ''}{island.category}</p>
+        <h2 ref={title} tabIndex={-1}>{island.name}</h2>
+        <p className="kind">{island.local && <><span lang="zh-Hans">{island.local}</span>. </>}{island.category}</p>
         <p>{island.about}</p>
         {record && <p className="growth" role="status">{growth(record.captains)}</p>}
         {failed && <p className="problem" role="alert">The captains did not load. <button className="link" onClick={() => void load()}>Try again</button></p>}
@@ -138,7 +140,9 @@ export function IslandPanel({ id, me, onShow, onFind, onClose }: Props) {
           onFind={onFind}
           onDone={(docked) => void load().then(() => {
             setFresh(docked);
-            document.querySelector('.island .inside')?.scrollTo({ top: 0, behavior: 'smooth' });
+            // The button that was pressed may be gone, so start again from the name.
+            title.current?.focus({ preventScroll: true });
+            title.current?.parentElement?.scrollTo({ top: 0, behavior: motion.still() ? 'auto' : 'smooth' });
           })}
         />
         {record?.first && (

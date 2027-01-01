@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ShipArt } from './ShipArt.tsx';
+import { motion } from './motion.ts';
 
 const KEY = 'navo-welcomed';
 // Private browsing can refuse storage. Then the card simply shows again next time.
@@ -18,6 +19,7 @@ const remember = () => {
 
 /** What this is, in three lines. Shown once, over the living sea, and again from the ? button. */
 export function Welcome({ signedIn, onClose, onFind }: { signedIn: boolean; onClose: () => void; onFind: () => void }) {
+  const [still, setStill] = useState(motion.still);
   const card = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = card.current!;
@@ -44,6 +46,12 @@ export function Welcome({ signedIn, onClose, onFind }: { signedIn: boolean; onCl
           <button className="go" onClick={leave(onClose)}>Watch the sea</button>
           <button className="go plainly" onClick={leave(onFind)}>{signedIn ? 'See my ships' : 'Find my ship'}</button>
         </div>
+        {!motion.phoneAsks() && (
+          <label className="calm">
+            <span>Keep the sea still</span>
+            <input type="checkbox" role="switch" checked={still} onChange={(e) => { motion.ask(e.target.checked); setStill(e.target.checked); }} />
+          </label>
+        )}
       </div>
     </dialog>
   );

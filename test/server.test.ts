@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import type { Me, ShipDetail } from '../shared/api.ts';
-import { LiveFeed, buildApp } from '../server/app.ts';
+import { LiveFeed, buildApp, withContact } from '../server/app.ts';
 import { Captains } from '../server/captains.ts';
 import { Store } from '../server/db.ts';
 import { Fleet } from '../server/fleet.ts';
@@ -449,4 +449,11 @@ test('a slow ledger does not keep a captain waiting, and its answer still arrive
   await captains.settled();
   const later = (await captains.me((await captains.whoIs(session))!))!;
   assert.deepEqual([later.ships.length, later.historyRead], [2, true]);
+});
+
+test('the privacy page carries our address, and a mistyped one stops the start', () => {
+  const page = 'Ask us. <!--contact-->';
+  assert.match(withContact(page, 'hello@navo.example'), /mailto:hello@navo\.example/);
+  assert.match(withContact(page), /github\.com/);
+  assert.throws(() => withContact(page, '"><script>@x.y'), /CONTACT_EMAIL/);
 });

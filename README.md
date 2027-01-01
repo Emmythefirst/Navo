@@ -53,6 +53,7 @@ The app needs a host that never sleeps, because it reads the ledger all day, and
    | `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS` | `10` |
    | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15` |
    | `PI_VALIDATION_KEY` | what Pi gives you when you verify the address (later) |
+   | `CONTACT_EMAIL` | an address shown on the privacy page, `/privacy`, for people who want to ask about their data |
    | `PI_NETWORK_API_KEY` | your app's API key, for selling flags (later). Without it the shop stays closed |
    | `PI_TESTNET` | `true` while the app takes Test Pi |
    | `FLAG_PRICE` | what a flag costs, in Pi. `1` if left out |

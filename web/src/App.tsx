@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { OwnShip, ShipDetail } from '../../shared/api.ts';
 import { IslandPanel } from './IslandPanel.tsx';
 import { IslandsScreen } from './IslandsScreen.tsx';
@@ -86,6 +86,13 @@ export function App() {
     return () => void (stale = true);
   }, [pickedId, needsShip]);
 
+  // A screen reader follows the focus and the title, so neither may be left behind on a new screen.
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    document.title = { sea: 'Navo', list: 'Ships, Navo', islands: 'Islands, Navo', me: 'Me, Navo' }[screen];
+    if (document.activeElement === document.body && !document.querySelector('dialog[open]')) main.current?.focus({ preventScroll: true });
+  }, [screen]);
+
   const age = stats ? now() - stats.readAt : 0;
   const late = !!stats && stats.readAt > 0 && age > 90;
 
@@ -119,7 +126,7 @@ export function App() {
         ) : null}
       </header>
 
-      <main>
+      <main ref={main} tabIndex={-1}>
         {screen === 'me' ? (
           <MeScreen onSea={show} onIsland={land} onIslands={() => open('islands')} />
         ) : screen === 'islands' ? (

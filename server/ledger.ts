@@ -38,7 +38,9 @@ export async function getJson<T>(url: string, tries = 6, backoff = 1000): Promis
       last = e instanceof Error ? e.message : String(e);
     }
   }
-  throw new Error(`Ledger read failed (${last}): ${url}`);
+  // Not the whole address: it can hold someone's wallet, and this ends up in a log.
+  const { pathname } = new URL(url);
+  throw new Error(`Ledger read failed (${last}): ${pathname.replace(/\/G[A-Z2-7]{55}/, '/a wallet')}`);
 }
 
 /** One ledger record to one ship, or null if it is not shaped like a directory stake. */

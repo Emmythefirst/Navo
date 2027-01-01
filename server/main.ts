@@ -37,6 +37,7 @@ const app = await buildApp({
   captains,
   purchases,
   validationKey: process.env.PI_VALIDATION_KEY?.trim(),
+  contactEmail: process.env.CONTACT_EMAIL?.trim() || undefined,
   onRailway: !!process.env.RAILWAY_ENVIRONMENT_ID,
 });
 const port = Number(process.env.PORT ?? 8787);

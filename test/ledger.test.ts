@@ -52,3 +52,11 @@ test('does not retry a request that is simply wrong', async () => {
   await assert.rejects(getJson('http://x', 6, 1), /HTTP 400/);
   assert.equal(calls(), 1);
 });
+
+test('a failed read never puts a wallet address in the log', async () => {
+  globalThis.fetch = (async () => new Response('', { status: 400 })) as typeof fetch;
+  const wallet = `G${'A'.repeat(55)}`;
+  for (const url of [`https://ledger/claimable_balances?claimant=${wallet}&limit=200`, `https://ledger/accounts/${wallet}/operations?limit=200`]) {
+    await assert.rejects(getJson(url, 1, 1), (e: Error) => /HTTP 400/.test(e.message) && !e.message.includes(wallet));
+  }
+});

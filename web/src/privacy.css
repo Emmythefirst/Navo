@@ -1,0 +1,20 @@
+@import '@fontsource-variable/sofia-sans';
+* { box-sizing: border-box; margin: 0; }
+body { background: #f4f8fd; color: #0a2140; font: 400 17px/1.5 'Sofia Sans Variable', system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+header { background: #0a2140; padding: calc(8px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-left)) 8px; }
+header a { display: inline-flex; align-items: center; min-height: 44px; color: #fff; font-weight: 700; }
+main { max-width: 680px; margin: 0 auto; padding: 24px max(16px, env(safe-area-inset-left)) 64px; }
+h1 { font-size: 38px; font-weight: 800; line-height: 1.05; letter-spacing: -0.025em; }
+h2 { margin-top: 36px; font-size: 23px; font-weight: 800; line-height: 1.2; letter-spacing: -0.01em; }
+p, ul, dl { margin-top: 12px; }
+ul { padding-left: 22px; display: grid; gap: 8px; }
+li::marker { color: #d63a26; }
+.short { margin-top: 22px; font-weight: 600; }
+.date { color: #4a607c; font-size: 15px; }
+dl { display: grid; gap: 14px; }
+dt { font-weight: 700; }
+dd { color: #4a607c; }
+b { font-weight: 700; }
+a { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid #2a66c8; outline-offset: 3px; }
+header :focus-visible { outline-color: #fff; }

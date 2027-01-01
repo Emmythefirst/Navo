@@ -6,10 +6,10 @@ import { ShipArt } from './ShipArt.tsx';
 import { ago, count, date, span, title } from './format.ts';
 import { live, now } from './live.ts';
 import { PLACES, PLACE_FOOT, type PlaceId } from './places.ts';
+import { motion } from './motion.ts';
 import type { Look, SeaEngine } from './sea/engine.ts';
 
 const STOPS = SCALE_MARKS.filter((m) => m.label !== '100 years');
-const still = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Where a distance from the harbour falls on the evenly spaced rail, 0 at home to 1 at ten years. */
 function onRail(y: number) {
@@ -82,7 +82,7 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
     };
     // The drawing code is loaded on its own, so the numbers are on screen before it arrives.
     import('./sea/engine.ts')
-      .then(({ SeaEngine }) => SeaEngine.create(host.current!, { still: still(), onLook, onTap: (id) => calls.current.onPick(id), onPlace: (id) => calls.current.onPlace(id) }))
+      .then(({ SeaEngine }) => SeaEngine.create(host.current!, { still: motion.still(), onLook, onTap: (id) => calls.current.onPick(id), onPlace: (id) => calls.current.onPlace(id) }))
       .then((made) => {
         if (gone) return made.destroy();
         engine.current = made;
@@ -101,6 +101,7 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
     };
   }, []);
 
+  useEffect(() => motion.subscribe(() => engine.current?.setStill(motion.still())), []);
   useEffect(() => engine.current?.setMine(mine), [mine, ready]);
 
   // Open with the last few real departures, so the first seconds are never empty.
@@ -148,14 +149,17 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
     else sea.zoomBy(e.key === '-' ? 1 / 1.3 : 1.3);
   };
 
+  // On a phone a card lies over these, so nobody should land on them unseen.
+  const covered = busy && !window.matchMedia('(min-width: 1100px)').matches;
   return (
     <div className="sea">
       <div
         className="water"
         ref={host}
         tabIndex={0}
-        role="img"
-        aria-label="A live sea of ships. Arrow keys move around it. The List button shows the same ships as text."
+        role="application"
+        aria-roledescription="sea"
+        aria-label="A live sea of ships. Arrow keys move around it, plus and minus zoom. The List button shows the same ships as text."
         onKeyDown={onKey}
       />
       <div className="marks" ref={marks} aria-hidden="true">
@@ -163,12 +167,12 @@ export function SeaScreen({ stats, recent, home, pickedId, target, mine, onArriv
           <div key={m.y} data-y={m.y}><span>{m.label} from home</span></div>
         ))}
       </div>
-      <nav className="signs" ref={signs} aria-label="Harbour">
+      <nav className="signs" ref={signs} aria-label="Harbour" inert={covered}>
         {PLACES.map((p) => <button key={p.id} onClick={() => onPlace(p.id)}><b>{p.name}</b><small>{under[p.id]}</small></button>)}
       </nav>
-      <p className="caption">{ready ? caption : 'Putting the ships to sea…'}</p>
+      <p className="caption" aria-live="polite">{ready ? caption : 'Putting the ships to sea…'}</p>
 
-      <nav className="rail" aria-label="Time until home">
+      <nav className="rail" aria-label="Time until home" inert={covered}>
         <span className="pointer" ref={pointer} aria-hidden="true" />
         {STOPS.toReversed().map((s) => (
           <button key={s.y} onClick={() => engine.current?.goTo(s.y)} disabled={!ready}>{s.label}</button>

@@ -482,6 +482,17 @@ export class SeaEngine {
     this.flyTo({ x: this.view.x, zoom, y: atHome ? this.lowest(zoom) : middle - this.h / 2 / zoom });
   }
 
+  /** Stops everything that moves by itself, or lets it go again. */
+  setStill(still: boolean) {
+    this.o.still = still;
+    this.beam.visible = !still;
+    for (const g of this.gulls.splice(0)) {
+      g.body.destroy();
+      g.shadow.destroy();
+    }
+    if (!still) this.hatch();
+  }
+
   nudge(dx: number, dy: number) {
     const { x, y, zoom } = this.view;
     this.flyTo({ zoom, x: x + (dx * this.w * 0.5) / zoom, y: y + (dy * this.h * 0.5) / zoom }, 0.4);

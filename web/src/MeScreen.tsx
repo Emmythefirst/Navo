@@ -32,6 +32,7 @@ function SignedOut({ busy, error }: { busy: boolean; error: string | null }) {
         <li>Navo can't hold, move or unlock your Pi.</li>
         <li>Once a ship is yours, others see only its class and month. Your name stays hidden unless you choose to show it.</li>
       </ul>
+      <a className="link" href="/privacy">How Navo handles your privacy</a>
     </section>
   );
 }
@@ -152,7 +153,7 @@ function Settings({ me }: { me: Me }) {
         <span><b>Show my name on my ships</b><small>{me.showName ? `Anyone who taps your ship sees "Captain ${me.username}".` : 'People see that your ship has a captain, but not who.'}</small></span>
         <input type="checkbox" role="switch" checked={me.showName} onChange={(e) => void captain.showName(e.target.checked)} />
       </label>
-      <p>Others never see your exact amount, your dates or your wallet here. Pi's ledger itself is public, so someone who already knows your wallet can still look it up there.</p>
+      <p>Others never see your exact amount, your dates or your wallet here. Pi's ledger itself is public, so someone who already knows your wallet can still look it up there. <a className="link" href="/privacy">Read the privacy policy</a></p>
       <div className="exits">
         <button onClick={() => void captain.signOut()}>Sign out</button>
         {!sure && <button onClick={() => setSure(true)}>Release my ships</button>}

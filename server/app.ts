@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import compress from '@fastify/compress';
@@ -28,6 +28,14 @@ const CSP = [
   "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com",
 ].join('; ');
 
+/** The privacy page with our address in it, so that the address is a setting and not in the code. */
+export function withContact(page: string, email?: string): string {
+  if (email && !/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email)) throw new Error('CONTACT_EMAIL is not an email address.');
+  return page.replace('<!--contact-->', email
+    ? `Write to <a href="mailto:${email}">${email}</a>.`
+    : 'Open an issue at github.com/Emmythefirst/Navo. Anyone can read it, so leave out your wallet address and anything else that is private.');
+}
+
 export class LiveFeed {
   private readonly listeners = new Set<ServerResponse>();
 
@@ -56,6 +64,8 @@ interface Parts {
   purchases?: Purchases | undefined;
   /** What Pi asks a site to show at /validation-key.txt to prove who owns it. */
   validationKey?: string | undefined;
+  /** Where people can write about their privacy. */
+  contactEmail?: string | undefined;
   /** Railway's proxy puts the visitor's real address in a header. Anywhere else that header proves nothing. */
   onRailway?: boolean;
 }
@@ -343,6 +353,8 @@ export async function buildApp(parts: Parts) {
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: 'Not found' }));
 
   if (existsSync(DIST)) {
+    const privacy = withContact(readFileSync(`${DIST}/privacy.html`, 'utf8'), parts.contactEmail);
+    for (const path of ['/privacy', '/privacy.html']) app.get(path, async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('text/html').send(privacy));
     await app.register(statics, {
       root: DIST,
       setHeaders: (reply, path) =>

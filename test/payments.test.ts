@@ -273,3 +273,32 @@ test('releasing your ships takes the flag down and keeps only a bare receipt', a
   assert.equal(await purchases.settle('pay-001'), 'paid');
   assert.equal((await store.pool.query('select * from flags')).rowCount, 0, 'the same payment cannot be used twice');
 });
+
+test('the privacy page tells the truth: after leaving, nothing stored names the person', async () => {
+  const { app, approve, settle, ada, me } = await setup();
+  await app.inject({ method: 'PATCH', url: '/api/me', headers: ada, payload: { showName: true } });
+  open('pay-001');
+  await approve('pay-001');
+  pay('pay-001');
+  await settle('pay-001', TX);
+  await app.inject({ method: 'PUT', url: `/api/me/ships/${(await me()).ships[0]!.id}/island`, headers: ada, payload: { island: 'bnpi' } });
+  await app.inject({ method: 'PUT', url: '/api/me/visits/bnpi', headers: ada });
+  await app.inject({ method: 'POST', url: '/api/me/notes', headers: ada, payload: { about: 'bnpi', words: 'hello' } });
+
+  const everything = async () => {
+    const { rows } = await store.pool.query("select tablename from pg_tables where schemaname = 'public'");
+    const out: Record<string, unknown[]> = {};
+    for (const { tablename: t } of rows) out[t] = (await store.pool.query(`select to_jsonb(t) as row from ${t} t`)).rows.map((r) => r.row);
+    return out;
+  };
+  const before = await everything();
+  const id = (before.captains as { id: number }[])[0]!.id;
+  for (const t of ['captains', 'wallets', 'sessions', 'flags', 'visits', 'purchases', 'dockings', 'notes']) assert.equal(before[t]!.length, 1, t);
+
+  await app.inject({ method: 'DELETE', url: '/api/me', headers: ada });
+  const { ships, ...rest } = await everything();
+  for (const t of ['captains', 'wallets', 'sessions', 'flags', 'visits']) assert.deepEqual(rest[t], [], t);
+  for (const secret of ['u-ada', '"ada"', ADA, TX]) assert.ok(!JSON.stringify(rest).includes(secret), secret);
+  for (const t of ['purchases', 'dockings', 'notes']) assert.equal((rest[t] as { captain_id: null }[])[0]!.captain_id, null, t);
+  assert.ok((ships as { captain_id: number | null }[]).every((s) => s.captain_id !== id));
+});
