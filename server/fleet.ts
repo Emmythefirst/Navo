@@ -104,6 +104,14 @@ export class Fleet {
     return this.ships.size;
   }
 
+  /** Starts again from everything in the database. */
+  replace(rows: ShipRow[]) {
+    this.ships.clear();
+    this.amounts.clear();
+    this.chart = null;
+    this.add(rows);
+  }
+
   add(rows: ShipRow[]): ShipDetail[] {
     const added = rows.map((r) => publish(r));
     for (const ship of added) this.ships.set(ship.id, ship);

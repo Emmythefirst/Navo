@@ -10,7 +10,8 @@ import type { LedgerShip, PastVoyage, ReadPage } from '../server/ledger.ts';
 import { NotSignedIn, type PiWallets } from '../server/pi.ts';
 import { Reader } from '../server/reader.ts';
 
-const store = new Store(process.env.TEST_DATABASE_URL ?? 'postgres://navo:navo@127.0.0.1:5433/navo_test');
+const url = process.env.TEST_DATABASE_URL ?? 'postgres://navo:navo@127.0.0.1:5433/navo_test';
+const store = new Store(url);
 const now = () => Math.floor(Date.now() / 1000);
 
 let ledger: LedgerShip[] = [];
@@ -36,12 +37,12 @@ const stake = (n: number, over: Partial<LedgerShip> = {}): LedgerShip => ({
   ...over,
 });
 
-function setup() {
+function setup(db = store) {
   const fleet = new Fleet();
   const announced: ShipDetail[] = [];
-  const reader = new Reader({ store, fleet, readPage, pageGapMs: 0, onLeft: (s) => announced.push(s) });
+  const reader = new Reader({ store: db, fleet, readPage, pageGapMs: 0, onLeft: (s) => announced.push(s) });
   const captains = new Captains({
-    store,
+    store: db,
     fleet,
     pi: {
       user: async (token) => {
@@ -106,6 +107,38 @@ test('a read that dies half way carries on where it stopped', async () => {
   assert.equal(second.fleet.size, 4);
   await second.reader.catchUp();
   assert.equal(second.fleet.size, 5);
+});
+
+test('two servers at once, as during an update, both stay right', async () => {
+  const old = setup();
+  ledger = [stake(1, { wallet: 'GMINE', amount: '1234.5670000' }), stake(2, { homeAt: now() - 50, departedAt: now() - 900 })];
+  people = { mine: person('u1', 'ada', 'GMINE') };
+  await old.reader.catchUp();
+  const other = new Store(url);
+  const fresh = setup(other);
+  await fresh.reader.load();
+  const amounts = () => fresh.fleet.page('left', null, 40).ships.map((s) => s.amount).sort();
+
+  // While both run, the old one reads a new stake, sees one collected and lets a captain claim.
+  ledger.push(stake(3, { amount: '77.0000000' }));
+  await old.reader.catchUp();
+  await old.captains.signIn('mine');
+  await store.pool.query('update ships set last_checked = last_checked - 100');
+  ledger = ledger.filter((s) => s.ledgerId !== 'LEDGER0002');
+  await old.reader.sweep();
+
+  await fresh.reader.catchUp();
+  assert.deepEqual(amounts(), ['77', null], 'the new stake is there and the claimed amount is hidden');
+  assert.equal(fresh.fleet.size, 2, 'the collected ship is gone');
+  assert.equal(await other.changedElsewhere(), false);
+
+  // A server alone never needs to read everything again because of its own changes.
+  await old.reader.catchUp();
+  ledger.push(stake(4));
+  await old.reader.catchUp();
+  await old.captains.settled();
+  assert.equal(await store.changedElsewhere(), false);
+  await other.close();
 });
 
 test('only a ship that was home and is gone from the ledger counts as collected', async () => {
@@ -273,6 +306,33 @@ test('the lookout finds a ship of the kind asked for, and never a claimed one', 
   assert.equal((await spot('biggest')).statusCode, 400);
   await captains.signIn('mine');
   assert.equal((await spot('0')).statusCode, 404, 'claimed ships are left alone');
+  await app.close();
+});
+
+test('sign-ins are limited per visitor, and a made-up address does not get around it', async () => {
+  const tries = async (onRailway: boolean, headers: (i: number) => Record<string, string>) => {
+    const { reader, captains, fleet } = setup();
+    const app = await buildApp({ store, fleet, reader, captains, feed: new LiveFeed(), onRailway });
+    const codes: number[] = [];
+    for (let i = 0; i < 12; i += 1) codes.push((await app.inject({ method: 'POST', url: '/api/sign-in', headers: headers(i), payload: { accessToken: 'x' } })).statusCode);
+    await app.close();
+    return codes.filter((c) => c === 429).length;
+  };
+  assert.equal(await tries(false, (i) => ({ 'x-forwarded-for': `10.0.0.${i}`, 'x-real-ip': `10.0.0.${i}` })), 2);
+  assert.equal(await tries(true, (i) => ({ 'x-forwarded-for': `10.0.0.${i}`, 'x-real-ip': '9.9.9.9' })), 2);
+  assert.equal(await tries(true, (i) => ({ 'x-real-ip': `10.0.0.${i}` })), 0, 'different visitors do not share a limit');
+});
+
+test('the Pi validation key is served only once it is set', async () => {
+  const { reader, captains, fleet } = setup();
+  const parts = { store, fleet, reader, captains, feed: new LiveFeed() };
+  const without = await buildApp(parts);
+  assert.equal((await without.inject('/validation-key.txt')).statusCode, 404);
+  const app = await buildApp({ ...parts, validationKey: 'abc123' });
+  const res = await app.inject('/validation-key.txt');
+  assert.deepEqual([res.statusCode, res.body], [200, 'abc123']);
+  assert.match(String(res.headers['content-type']), /^text\/plain/);
+  await without.close();
   await app.close();
 });
 

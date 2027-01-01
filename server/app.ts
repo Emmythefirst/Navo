@@ -49,21 +49,26 @@ interface Parts {
   reader: Pick<Reader, 'ready' | 'readAt'>;
   feed: LiveFeed;
   captains: Captains;
+  /** What Pi asks a site to show at /validation-key.txt to prove who owns it. */
+  validationKey?: string | undefined;
+  /** Railway's proxy puts the visitor's real address in a header. Anywhere else that header proves nothing. */
+  onRailway?: boolean;
 }
 
-export async function getStats({ store, fleet, reader }: Omit<Parts, 'feed' | 'captains'>): Promise<Stats> {
+export async function getStats({ store, fleet, reader }: Pick<Parts, 'store' | 'fleet' | 'reader'>): Promise<Stats> {
   const leftToday = await store.leftSince(Math.floor(Date.now() / 1000) - 86_400);
   return { ...fleet.counts(), leftToday, ready: reader.ready, readAt: reader.readAt };
 }
 
 export async function buildApp(parts: Parts) {
   const { store, fleet, feed, captains } = parts;
-  const app = Fastify({ logger: false, trustProxy: true });
+  const app = Fastify({ logger: false });
   await app.register(compress, { threshold: 1024 });
 
   app.addHook('onRequest', async (_req, reply) => {
     reply.header('Content-Security-Policy', CSP);
     reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Strict-Transport-Security', 'max-age=31536000'); // browsers ignore this without HTTPS
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   });
 
@@ -75,6 +80,11 @@ export async function buildApp(parts: Parts) {
   });
 
   app.get('/api/health', async () => ({ ok: true, ready: parts.reader.ready, readAt: parts.reader.readAt }));
+
+  app.get('/validation-key.txt', async (_req, reply) => {
+    if (!parts.validationKey) return reply.code(404).send('Not set');
+    return reply.type('text/plain').send(parts.validationKey);
+  });
 
   app.get('/api/recent', async (_req, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -176,6 +186,10 @@ export async function buildApp(parts: Parts) {
     tries.set(ip, recent);
     return recent.length > 10;
   };
+  const addressOf = (req: FastifyRequest) => {
+    const real = req.headers['x-real-ip'];
+    return parts.onRailway && typeof real === 'string' ? real : req.ip;
+  };
   const sessionOf = (req: FastifyRequest) => req.headers.authorization?.match(/^Bearer ([\w-]{20,100})$/)?.[1] ?? null;
   const captainOf = async (req: FastifyRequest): Promise<number> => {
     const session = sessionOf(req);
@@ -201,7 +215,7 @@ export async function buildApp(parts: Parts) {
     },
     async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
-      if (tooMany(req.ip)) return reply.code(429).send({ error: 'Too many tries. Wait a minute, then try again.' });
+      if (tooMany(addressOf(req))) return reply.code(429).send({ error: 'Too many tries. Wait a minute, then try again.' });
       return captains.signIn(req.body.accessToken);
     },
   );

@@ -30,7 +30,7 @@ export class Reader {
   }
 
   async load() {
-    this.o.fleet.add(await this.o.store.onLedger());
+    this.o.fleet.replace(await this.o.store.onLedger());
     this.ready = (await this.o.store.getState('ready')) === 'yes';
   }
 
@@ -70,6 +70,7 @@ export class Reader {
   /** Reads everything after the saved cursor. The first ever run reads the whole ledger. */
   async catchUp() {
     const { store, fleet, readPage, onLeft } = this.o;
+    if (await store.changedElsewhere()) fleet.replace(await store.onLedger());
     let cursor = (await store.getState('cursor')) ?? '';
     for (;;) {
       const page = await readPage(cursor);

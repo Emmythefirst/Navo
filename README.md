@@ -38,6 +38,22 @@ docker exec navo-db createdb -U navo navo_test
 npm test
 ```
 
+## Put it online
+
+The app needs a host that never sleeps, because it reads the ledger all day, and a PostgreSQL database. On [Railway](https://railway.com):
+
+1. New project, add PostgreSQL, then add a service from this GitHub repo. Railway finds the `Dockerfile` by itself.
+2. Give the service these variables:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
+   | `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS` | `10` |
+   | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `15` |
+   | `PI_VALIDATION_KEY` | what Pi gives you when you verify the address (later) |
+
+3. In the service settings, set the healthcheck path to `/api/health`, keep it at one replica with Serverless off, and generate a domain.
+
 ## How it fits together
 
 ```

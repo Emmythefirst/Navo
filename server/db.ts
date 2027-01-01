@@ -85,7 +85,74 @@ export class Store {
   }
 
   async migrate() {
-    await this.pool.query(SCHEMA);
+    // One at a time, in case two servers start together.
+    await this.together(async (db) => {
+      await db.query('select pg_advisory_xact_lock(7286)');
+      await db.query(SCHEMA);
+    });
+  }
+
+  /** A hosted database can take a little longer to start than the app does. */
+  async waitUntilUp(tries = 30, gapMs = 2000) {
+    for (let i = 1; ; i += 1) {
+      try {
+        await this.pool.query('select 1');
+        return;
+      } catch (e) {
+        if (i === tries) throw e;
+        console.error('the database is not answering yet:', e instanceof Error ? e.message : e);
+        await new Promise((done) => setTimeout(done, gapMs));
+      }
+    }
+  }
+
+  /** All of it is saved, or none of it. */
+  private async together<T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+    const db = await this.pool.connect();
+    try {
+      await db.query('begin');
+      const result = await work(db);
+      await db.query('commit');
+      return result;
+    } catch (e) {
+      await db.query('rollback').catch(() => {});
+      throw e;
+    } finally {
+      db.release();
+    }
+  }
+
+  // ---- two servers at once ----
+  //
+  // During an update the old and the new server run side by side, each with its own copy of the
+  // ships in memory. Every change to a ship is counted in the database. A server that finds more
+  // changes than it made itself knows that its copy is out of date.
+
+  private known = 0;
+
+  async changes(): Promise<number> {
+    return Number((await this.getState('changes')) ?? 0);
+  }
+  /** True when another server has changed ships since we last read them all. */
+  async changedElsewhere(): Promise<boolean> {
+    return (await this.changes()) !== this.known;
+  }
+  private async changing<T>(work: (db: pg.PoolClient) => Promise<{ result: T; changed: boolean }>): Promise<T> {
+    let count = 0;
+    const result = await this.together(async (db) => {
+      const done = await work(db);
+      if (done.changed) {
+        const { rows } = await db.query(
+          `insert into reader_state values ('changes', '1')
+           on conflict (key) do update set value = (reader_state.value::bigint + 1)::text returning value`,
+        );
+        count = Number(rows[0].value);
+      }
+      return done.result;
+    });
+    // If someone else's change came in between, leave the gap: it makes us read everything again.
+    if (count === this.known + 1) this.known = count;
+    return result;
   }
 
   async getState(key: string): Promise<string | null> {
@@ -102,9 +169,7 @@ export class Store {
 
   /** Saves a page and, if given, its cursor together, so a crash can never skip ships. Returns only new ones. */
   async saveShips(ships: LedgerShip[], checkedAt: number, cursor?: string): Promise<ShipRow[]> {
-    const db = await this.pool.connect();
-    try {
-      await db.query('begin');
+    return this.changing(async (db) => {
       const { rows } = await db.query(
         `insert into ships (public_id, ledger_id, wallet, amount, departed_at, home_at, last_checked, captain_id)
          select p, l, w, a, d, h, $7, (select captain_id from wallets where address = w) from
@@ -124,14 +189,8 @@ export class Store {
       if (cursor) await this.setState('cursor', cursor, db);
       const fresh = rows.filter((r) => r.is_new).map((r) => r.id);
       const added = fresh.length ? await db.query(`${SELECT} where s.id = any($1)`, [fresh]) : { rows: [] };
-      await db.query('commit');
-      return added.rows;
-    } catch (e) {
-      await db.query('rollback').catch(() => {});
-      throw e;
-    } finally {
-      db.release();
-    }
+      return { result: added.rows, changed: fresh.length > 0 };
+    });
   }
 
   /**
@@ -139,16 +198,22 @@ export class Store {
    * A stake cannot be collected before it unlocks, so only ships already home can be marked.
    */
   async markCollected(walkStartedAt: number): Promise<string[]> {
-    const { rows } = await this.pool.query(
-      `update ships set collected_at = $1
-       where collected_at is null and last_checked < $1 and home_at <= $1 returning public_id`,
-      [walkStartedAt],
-    );
-    return rows.map((r) => r.public_id);
+    return this.changing(async (db) => {
+      const { rows } = await db.query(
+        `update ships set collected_at = $1
+         where collected_at is null and last_checked < $1 and home_at <= $1 returning public_id`,
+        [walkStartedAt],
+      );
+      return { result: rows.map((r) => r.public_id), changed: rows.length > 0 };
+    });
   }
 
+  /** Every ship still on the ledger, and from here on `changedElsewhere` is measured against this reading. */
   async onLedger(): Promise<ShipRow[]> {
+    // Counted first: a change made while the ships are being read then shows up as one we have not seen.
+    const count = await this.changes();
     const { rows } = await this.pool.query(`${SELECT} where s.collected_at is null`);
+    this.known = count;
     return rows;
   }
 
@@ -191,7 +256,10 @@ export class Store {
   }
 
   async setShowName(id: number, show: boolean) {
-    await this.pool.query('update captains set show_name = $2 where id = $1', [id, show]);
+    await this.changing(async (db) => {
+      await db.query('update captains set show_name = $2 where id = $1', [id, show]);
+      return { result: null, changed: true };
+    });
   }
 
   async walletsOf(captainId: number): Promise<WalletRow[]> {
@@ -228,20 +296,12 @@ export class Store {
   private async swapIds(
     plan: (db: pg.PoolClient) => Promise<{ where: string; values: unknown[]; captainId: number | null }>,
   ): Promise<string[]> {
-    const db = await this.pool.connect();
-    try {
-      await db.query('begin');
+    return this.changing(async (db) => {
       const { where, values, captainId } = await plan(db);
       const { rows } = await db.query(`select id, public_id from ships where ${where} for update`, values);
       await db.query(`update ships set captain_id = $1, public_id = ${NEW_ID} where id = any($2)`, [captainId, rows.map((r) => r.id)]);
-      await db.query('commit');
-      return rows.map((r) => r.public_id);
-    } catch (e) {
-      await db.query('rollback').catch(() => {});
-      throw e;
-    } finally {
-      db.release();
-    }
+      return { result: rows.map((r) => r.public_id), changed: rows.length > 0 };
+    });
   }
 
   async shipsOfWallet(address: string): Promise<ShipRow[]> {
@@ -254,12 +314,14 @@ export class Store {
 
   /** `onLedger` must be every stake the ledger still holds for this wallet. */
   async markCollectedFor(address: string, onLedger: string[], now: number): Promise<string[]> {
-    const { rows } = await this.pool.query(
-      `update ships set collected_at = $3 where wallet = $1 and collected_at is null and home_at <= $3
-       and not (ledger_id = any($2)) returning public_id`,
-      [address, onLedger, now],
-    );
-    return rows.map((r) => r.public_id);
+    return this.changing(async (db) => {
+      const { rows } = await db.query(
+        `update ships set collected_at = $3 where wallet = $1 and collected_at is null and home_at <= $3
+         and not (ledger_id = any($2)) returning public_id`,
+        [address, onLedger, now],
+      );
+      return { result: rows.map((r) => r.public_id), changed: rows.length > 0 };
+    });
   }
 
   /** Adds voyages from before we were watching, with the exact moment each was collected. */

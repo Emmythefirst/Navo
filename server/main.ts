@@ -10,6 +10,7 @@ const url = process.env.DATABASE_URL;
 if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env first.');
 
 const store = new Store(url);
+await store.waitUntilUp();
 await store.migrate();
 const fleet = new Fleet();
 const feed = new LiveFeed();
@@ -17,7 +18,15 @@ const reader = new Reader({ store, fleet, readPage, onLeft: (ship) => feed.send(
 await reader.load();
 
 const captains = new Captains({ store, fleet, pi, ledger: { stakesOf, pastVoyages } });
-const app = await buildApp({ store, fleet, reader, feed, captains });
+const app = await buildApp({
+  store,
+  fleet,
+  reader,
+  feed,
+  captains,
+  validationKey: process.env.PI_VALIDATION_KEY?.trim(),
+  onRailway: !!process.env.RAILWAY_ENVIRONMENT_ID,
+});
 const port = Number(process.env.PORT ?? 8787);
 await app.listen({ port, host: '0.0.0.0' });
 console.log(`Navo is listening on ${port} with ${fleet.size} ships in memory`);

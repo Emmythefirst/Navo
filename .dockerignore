@@ -1,0 +1,13 @@
+.git
+.local
+.env
+.env.*
+validation-key.txt
+node_modules
+dist
+docs
+claim-test
+reference
+progress.md
+CLAUDE.md
+*.log
