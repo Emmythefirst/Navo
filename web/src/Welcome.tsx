@@ -37,6 +37,7 @@ export function Welcome({ signedIn, onClose, onFind }: { signedIn: boolean; onCl
         <dl>
           <div><dt>Bigger ship, more Pi</dt><dd>From skiffs with a few Pi to whales with 100,000 or more.</dd></div>
           <div><dt>Nearer the harbour, sooner home</dt><dd>A ship comes home when its lock ends. Sail out to see the longest voyages.</dd></div>
+          <div><dt>Every island is a Pi app</dt><dd>Captains dock at the app they say their Pi backs, and the island grows.</dd></div>
           <div><dt>One may be yours</dt><dd>Sign in with Pi and Navo finds your ships. Looking around needs no sign-in.</dd></div>
         </dl>
         <div className="choices">

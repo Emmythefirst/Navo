@@ -15,6 +15,8 @@ interface Parts {
   fleet: Fleet;
   pi: Pi;
   ledger: { stakesOf: typeof stakesOf; pastVoyages: typeof pastVoyages };
+  /** how long a sign-in waits for the ledger before showing what we already have */
+  patienceMs?: number;
   /** set when this server can take payments */
   shop?: Me['shop'];
 }
@@ -48,10 +50,17 @@ export class Captains {
   /** Call only with an address this person has proved is theirs. */
   async claim(captainId: number, address: string, provenBy: 'pi' | 'payment') {
     this.p.fleet.remove(await this.p.store.claimWallet(captainId, address, provenBy));
-    // If the ledger is slow, show what we already have rather than nothing.
-    await this.refresh(address).catch((e) => console.error('reading a captain\'s stakes failed:', e.message));
     await this.reload(address);
-    void this.readPast(address);
+    // We hold nearly every ship already, so a slow ledger must not keep a captain from theirs.
+    // Its answer joins them when it comes: the phone keeps asking until `historyRead` is true.
+    const asked = this.refresh(address)
+      .catch((e) => console.error('reading a captain\'s stakes failed:', e.message))
+      .then(() => this.reload(address))
+      .catch((e) => console.error('showing a captain\'s stakes failed:', e.message));
+    void this.readPast(address, asked);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([asked, new Promise((done) => (timer = setTimeout(done, this.p.patienceMs ?? 4000)))]);
+    clearTimeout(timer);
   }
 
   /** Puts all of a captain's ships on the public sea as they should now look. */
@@ -80,12 +89,13 @@ export class Captains {
     this.p.fleet.add(rows.filter((r) => r.collected_at === null));
   }
 
-  private readPast(address: string): Promise<void> {
+  private readPast(address: string, after: Promise<void>): Promise<void> {
     const busy = this.reading.get(address);
     if (busy) return busy;
     const { store, ledger } = this.p;
     const work = (async () => {
       try {
+        await after;
         const voyages = await ledger.pastVoyages(address);
         if (voyages.length) await store.savePast(voyages, seconds());
         await store.setHistoryRead(address, seconds());
@@ -125,6 +135,7 @@ export class Captains {
       ships: (await store.shipsOfCaptain(captainId)).map((r) => reveal(r)),
       historyRead: wallets.every((w) => !this.reading.has(w.address)),
       flags: await store.flagsOf(captainId),
+      islands: await store.islandRecord(captainId),
       shop: this.p.shop ?? null,
     };
   }

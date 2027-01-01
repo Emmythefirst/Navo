@@ -24,6 +24,8 @@ export interface ShipDetail extends SeaShip {
   departedAt: number;
   /** The captain's username, if they chose to show it. */
   captain?: string;
+  /** The captain's choice, never a fact: the ledger does not say which app a stake backed. */
+  island?: string;
   status: 'at-sea' | 'home' | 'collected';
 }
 
@@ -74,6 +76,9 @@ export interface OwnShip extends SeaShip {
   status: 'at-sea' | 'home' | 'collected';
   /** epoch seconds, or null if not collected */
   collectedAt: number | null;
+  island?: string;
+  /** it cannot move to another island before this */
+  stuckUntil?: number;
 }
 
 export interface Me {
@@ -87,6 +92,8 @@ export interface Me {
   /** false while older voyages are still being read from the ledger */
   historyRead: boolean;
   flags: OwnFlag[];
+  /** islands where they were the first to dock, and islands they have looked at */
+  islands: { first: string[]; visited: string[] };
   /** Null when this server cannot take payments. */
   shop: { price: number; testPi: boolean } | null;
 }
@@ -96,6 +103,27 @@ export interface OwnFlag {
   letter: Letter;
   /** the ship it flies from, or null while it is put away */
   ship: string | null;
+}
+
+export interface IslandCount {
+  id: string;
+  /** captains with a real ship docked there now. Never an amount of Pi. */
+  captains: number;
+  /** when the first captain ever docked */
+  firstAt: number | null;
+}
+/** One captain's ship at an island. Without a name, the captain prefers not to be named. */
+export interface Docked {
+  at: number;
+  captain?: string;
+  /** that captain has since left Navo */
+  gone?: 1;
+  ship?: ShipDetail;
+}
+export interface IslandRecord extends IslandCount {
+  first: Docked | null;
+  /** newest first, one for each captain */
+  lately: Docked[];
 }
 
 /** Where a payment has got to. */

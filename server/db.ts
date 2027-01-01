@@ -62,6 +62,30 @@ create table if not exists flags (
   letter     text not null,
   ship_id    bigint unique references ships
 );
+-- Which island a captain says a ship belongs to. Old rows are the history.
+create table if not exists dockings (
+  id         bigserial primary key,
+  island     text not null,
+  captain_id bigint references captains on delete set null,
+  ship_id    bigint references ships,
+  docked_at  bigint not null,
+  ended_at   bigint
+);
+create unique index if not exists dockings_ship on dockings (ship_id) where ended_at is null;
+create index if not exists dockings_island on dockings (island);
+create table if not exists visits (
+  captain_id bigint not null references captains on delete cascade,
+  island     text not null,
+  primary key (captain_id, island)
+);
+-- Apps people miss and things they say are wrong, for us to read.
+create table if not exists notes (
+  id         bigserial primary key,
+  captain_id bigint references captains on delete set null,
+  about      text not null,
+  words      text not null,
+  created_at bigint not null default extract(epoch from now())::bigint
+);
 create index if not exists ships_captain on ships (captain_id) where captain_id is not null;
 `;
 
@@ -76,11 +100,25 @@ export interface ShipRow {
   /** only if that captain chose to be named */
   captain: string | null;
   flag: Letter | null;
+  /** the island its captain last docked it at, and when; `left_at` once it has left again */
+  island: string | null;
+  docked_at: number | null;
+  left_at: number | null;
+}
+export interface DockingRow {
+  docked_at: number;
+  /** null once that captain has left Navo */
+  captain_id: number | null;
+  captain: string | null;
+  ship: ShipRow | null;
 }
 const SELECT = `select s.public_id, s.amount, s.departed_at, s.home_at, s.collected_at, s.captain_id,
-  case when c.show_name then c.username end as captain, f.letter as flag
+  case when c.show_name then c.username end as captain, f.letter as flag,
+  d.island, d.docked_at, d.ended_at as left_at
   from ships s left join captains c on c.id = s.captain_id
-  left join flags f on f.ship_id = s.id and f.captain_id = s.captain_id`;
+  left join flags f on f.ship_id = s.id and f.captain_id = s.captain_id
+  left join (select distinct on (ship_id, captain_id) * from dockings order by ship_id, captain_id, id desc) d
+    on d.ship_id = s.id and d.captain_id = s.captain_id`;
 /** A new random public id, made by the database. */
 const NEW_ID = `left(translate(encode(uuid_send(gen_random_uuid()), 'base64'), '+/', '-_'), 20)`;
 
@@ -320,13 +358,24 @@ export class Store {
         'update flags f set ship_id = null from ships s where s.id = f.ship_id and s.wallet = $1 and f.captain_id <> $2',
         [address, captainId],
       );
+      // The same for where they said it belonged.
+      await db.query(
+        `update dockings d set ended_at = extract(epoch from now()) from ships s
+         where s.id = d.ship_id and s.wallet = $1 and d.captain_id <> $2 and d.ended_at is null`,
+        [address, captainId],
+      );
       return { where: 'wallet = $1 and captain_id is distinct from $2', values: [address, captainId], captainId };
     });
   }
 
   /** Forgets a captain completely. Their ships go back to having no captain, under new ids again. */
   async forgetCaptain(captainId: number): Promise<string[]> {
-    const old = await this.swapIds(async () => ({ where: 'captain_id = $1', values: [captainId], captainId: null }));
+    const old = await this.swapIds(async (db) => {
+      // That someone docked first stays true. Who, and with which ship, does not stay.
+      await db.query('update dockings set ship_id = null, ended_at = coalesce(ended_at, extract(epoch from now())) where captain_id = $1', [captainId]);
+      await db.query('update notes set captain_id = null where captain_id = $1', [captainId]);
+      return { where: 'captain_id = $1', values: [captainId], captainId: null };
+    });
     // The receipt stays, so that a payment can never be used twice, but nothing that leads to a person.
     await this.pool.query('update purchases set txid = null where captain_id = $1', [captainId]);
     await this.pool.query('delete from captains where id = $1', [captainId]);
@@ -472,6 +521,89 @@ export class Store {
       await db.query('update flags set ship_id = $2 where id = $1', [flagId, ship]);
       return { result: true, changed: true };
     });
+  }
+
+  // ---- islands ----
+
+  /**
+   * Docks a ship, or sends it off again when `island` is null. True when done, false if the ship is
+   * not theirs or is gone from the ledger, or the time from which it may move.
+   */
+  async dock(captainId: number, shipId: string, island: string | null, now: number, slip: number, every: number): Promise<boolean | number> {
+    return this.changing<boolean | number>(async (db) => {
+      const ship = (await db.query('select id from ships where public_id = $1 and captain_id = $2 and collected_at is null for update', [shipId, captainId])).rows[0];
+      if (!ship) return { result: false, changed: false };
+      const last = (await db.query('select id, island, docked_at, ended_at from dockings where ship_id = $1 and captain_id = $2 order by id desc limit 1', [ship.id, captainId])).rows[0];
+      const same = last?.island === island;
+      if (same && last.ended_at === null) return { result: true, changed: false };
+
+      const justNow = last && now - last.docked_at < slip;
+      if (island !== null && !same && last && !justNow && now < last.docked_at + every) return { result: last.docked_at + every, changed: false };
+
+      if (same) await db.query('update dockings set ended_at = null where id = $1', [last.id]);
+      else {
+        // A slip leaves no trace. Anything older is history.
+        if (justNow) await db.query('delete from dockings where id = $1', [last.id]);
+        else if (last) await db.query('update dockings set ended_at = $2 where id = $1 and ended_at is null', [last.id, now]);
+        if (island !== null) await db.query('insert into dockings (island, captain_id, ship_id, docked_at) values ($1, $2, $3, $4)', [island, captainId, ship.id, now]);
+      }
+      return { result: true, changed: true };
+    });
+  }
+
+  /** Captains, not ships: ten ships of one captain count once. */
+  async islandCounts(): Promise<{ island: string; captains: number; first_at: number }[]> {
+    const { rows } = await this.pool.query(
+      `select island, count(distinct captain_id) filter (where ended_at is null) as captains, min(docked_at) as first_at from dockings group by island`,
+    );
+    return rows;
+  }
+
+  async firstDocking(island: string): Promise<DockingRow | null> {
+    return (await this.dockings('select * from dockings where island = $1 order by id limit 1', [island]))[0] ?? null;
+  }
+
+  /** Newest first, one for each captain who is docked there now. */
+  async lateDockings(island: string, most: number): Promise<DockingRow[]> {
+    return this.dockings(
+      `select * from (select distinct on (captain_id) * from dockings where island = $1 and ended_at is null order by captain_id, id desc) t
+       order by id desc limit $2`,
+      [island, most],
+    );
+  }
+
+  private async dockings(which: string, values: unknown[]): Promise<DockingRow[]> {
+    const { rows } = await this.pool.query(
+      `select d.docked_at, d.captain_id, case when c.show_name then c.username end as captain, s.public_id
+       from (${which}) d left join captains c on c.id = d.captain_id
+       left join ships s on s.id = d.ship_id and s.captain_id = d.captain_id order by d.id desc`,
+      values,
+    );
+    const ships = (await this.pool.query(`${SELECT} where s.public_id = any($1)`, [rows.map((r) => r.public_id)])).rows as ShipRow[];
+    return rows.map(({ public_id, ...d }) => ({ ...d, ship: ships.find((s) => s.public_id === public_id) ?? null }));
+  }
+
+  /** Islands where this captain was the very first, and islands they have looked at. */
+  async islandRecord(captainId: number): Promise<{ first: string[]; visited: string[] }> {
+    const first = await this.pool.query(
+      'select island from (select distinct on (island) island, captain_id from dockings order by island, id) t where captain_id = $1 order by island',
+      [captainId],
+    );
+    const visited = await this.pool.query('select island from visits where captain_id = $1 order by island', [captainId]);
+    return { first: first.rows.map((r) => r.island), visited: visited.rows.map((r) => r.island) };
+  }
+
+  async visit(captainId: number, island: string) {
+    await this.pool.query('insert into visits values ($1, $2) on conflict do nothing', [captainId, island]);
+  }
+
+  async addNote(captainId: number, about: string, words: string, mostADay: number): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `insert into notes (captain_id, about, words) select $1, $2, $3
+       where (select count(*) from notes where captain_id = $1 and created_at > extract(epoch from now()) - 86400) < $4`,
+      [captainId, about, words, mostADay],
+    );
+    return !!rowCount;
   }
 
   // ---- sessions: only a hash is stored, so a leaked table cannot sign anyone in ----

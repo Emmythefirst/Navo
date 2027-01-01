@@ -1,6 +1,10 @@
 import { TILE, WORLD_W, YEAR, classOf, isGhost, secondsToY, sizeOf } from '../shared/world.ts';
+import { MOVE_EVERY, SECOND_THOUGHTS } from '../shared/islands.ts';
 import type { Homecoming, OwnShip, SeaShip, ShipDetail, ShipPage, Stats } from '../shared/api.ts';
 import type { ShipRow } from './db.ts';
+
+/** Past the hour for second thoughts, and not yet free to move again. */
+const waits = (dockedAt: number, now: number) => now >= dockedAt + SECOND_THOUGHTS && now < dockedAt + MOVE_EVERY;
 
 const EDGE = 60;
 
@@ -53,6 +57,7 @@ export function publish(row: ShipRow, now = Date.now() / 1000): ShipDetail {
     ...(claimed ? { claimed: 1 as const } : {}),
     ...(claimed && row.captain ? { captain: row.captain } : {}),
     ...(claimed && row.flag ? { f: row.flag } : {}),
+    ...(claimed && row.island && row.left_at === null ? { island: row.island } : {}),
     amount: claimed ? null : trimAmount(row.amount),
     departedAt: claimed ? monthStart(row.departed_at) : row.departed_at,
     status: statusOf(claimed ? null : row.collected_at, h, now),
@@ -71,6 +76,8 @@ export function reveal(row: ShipRow, now = Date.now() / 1000): OwnShip {
     ...(isGhost(row.departed_at, row.home_at) ? { ghost: 1 as const } : {}),
     claimed: 1,
     ...(row.flag ? { f: row.flag } : {}),
+    ...(row.island && row.left_at === null ? { island: row.island } : {}),
+    ...(row.docked_at && waits(row.docked_at, now) ? { stuckUntil: row.docked_at + MOVE_EVERY } : {}),
     amount: trimAmount(row.amount),
     departedAt: row.departed_at,
     status: statusOf(row.collected_at, row.home_at, now),

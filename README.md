@@ -11,9 +11,8 @@ Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real 
 - A harbour to explore: signposts open the ships that are home, the latest real arrivals and departures, and a lookout that sails you to any kind of ship
 - The same ships as a plain list, for screen readers and phones without WebGL
 - Find your ship: sign in with Pi to see your own stakes, past voyages and any Pi waiting to be collected
+- Islands: twelve real Pi apps, each with its own page. A captain docks a ship at the app they say it backs, and the island grows with the number of captains, never with Pi. The ledger does not say which app a stake backed, so it is always shown as the captain's choice
 - Fly a flag: pay once in Pi for a signal flag, one for each letter, and everyone at sea sees it on your ship. It is only for show. This has been tested against a stand-in for Pi's payment service, not with a real payment yet
-
-Islands come next.
 
 ## Run it
 
@@ -37,6 +36,7 @@ Tests use their own databases:
 ```
 docker exec navo-db createdb -U navo navo_test
 docker exec navo-db createdb -U navo navo_test_payments
+docker exec navo-db createdb -U navo navo_test_islands
 npm test
 ```
 
@@ -69,5 +69,6 @@ Pi ledger -> reader -> PostgreSQL -> API and live updates -> app
 - `server/fleet.ts` turns a stored stake into what the public may see. Wallet addresses and ledger ids never leave the server; each ship gets a random id of its own.
 - `server/captains.ts` proves which ships are whose. The server asks Pi which wallets belong to a sign-in; it never trusts an address sent by the phone. A claimed ship shows only its class and month in public, under a new id.
 - `server/purchases.ts` sells flags. It asks Pi what each payment really is, hands the flag over only after Pi has completed the payment, and finishes payments whose phone went quiet.
+- `shared/islands.ts` is the list of islands, and `server/islands.ts` keeps who docked where. Apps that people ask for, and mistakes they report, wait in the `notes` table.
 - `shared/world.ts` is the map: how time until home becomes distance from the harbour.
 - `web/src/sea/engine.ts` draws the sea with PixiJS.

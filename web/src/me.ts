@@ -142,6 +142,7 @@ class Captain {
       this.remember(null);
       this.set({ status: 'out', me: null });
     }
+    if (res.status === 409) throw new Shown((await res.json()).error);
     if (!res.ok) throw new Error(`${method} ${path} answered ${res.status}`);
     return res.status === 204 ? null : ((await res.json()) as Me);
   }
@@ -261,6 +262,37 @@ class Captain {
       });
     } catch (e) {
       this.set({ buying: null, sale: { good: false, words: e instanceof Shown ? e.message : 'Something went wrong before the payment. Nothing was paid. Try again.' } });
+    }
+  }
+
+  // ---- islands ----
+
+  /** Null when it worked, or what to tell the captain. */
+  async dock(ship: string, island: string | null): Promise<string | null> {
+    try {
+      this.set({ me: await this.call('PUT', `/api/me/ships/${ship}/island`, { island }) });
+      return null;
+    } catch (e) {
+      return e instanceof Shown ? e.message : 'Your ship did not move. Check your connection and try again.';
+    }
+  }
+
+  async visit(island: string) {
+    const { me } = this.state;
+    if (!me || me.islands.visited.includes(island)) return;
+    await this.call('PUT', `/api/me/visits/${island}`).then(
+      () => this.state.me && this.set({ me: { ...this.state.me, islands: { ...this.state.me.islands, visited: [...this.state.me.islands.visited, island] } } }),
+      () => {}, // it counts next time
+    );
+  }
+
+  /** Null when it was sent, or what to tell the captain. */
+  async note(about: string, words: string): Promise<string | null> {
+    try {
+      await this.post('/api/me/notes', { about, words });
+      return null;
+    } catch (e) {
+      return e instanceof Shown ? e.message : 'That was not sent. Check your connection and try again.';
     }
   }
 

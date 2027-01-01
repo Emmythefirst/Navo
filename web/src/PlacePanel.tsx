@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { Homecoming, ShipDetail, Stats } from '../../shared/api.ts';
+import type { Homecoming, IslandCount, ShipDetail, Stats } from '../../shared/api.ts';
+import { islandOf } from '../../shared/islands.ts';
 import { SHIP_CLASSES } from '../../shared/world.ts';
 import { Panel } from './Panel.tsx';
 import { ShipArt } from './ShipArt.tsx';
 import { ago, count, date, span, title } from './format.ts';
-import { getShips, now, spotShip } from './live.ts';
+import { dataUrl } from './art.ts';
+import { islandSvg } from './islandArt.ts';
+import { getJson, getShips, now, spotShip } from './live.ts';
 import type { PlaceId } from './places.ts';
 
 interface Props {
@@ -14,6 +17,7 @@ interface Props {
   home: Homecoming[];
   onShow: (ship: ShipDetail) => void;
   onList: () => void;
+  onIsland: (id: string) => void;
   onClose: () => void;
 }
 
@@ -60,7 +64,10 @@ function Office({ stats, onShow, onList }: Inside) {
 }
 
 /** Real departures and homecomings only, newest first. */
-function News({ recent, home, onShow, onList }: Inside) {
+function News({ recent, home, onShow, onList, onIsland }: Inside) {
+  const [islands, setIslands] = useState<IslandCount[]>([]);
+  useEffect(() => void getJson<IslandCount[]>('/api/islands').then(setIslands, () => {}), []); // the ships are news enough without them
+  const firsts = islands.filter((i) => i.firstAt).toSorted((a, b) => b.firstAt! - a.firstAt!).slice(0, 5);
   const events = [
     ...recent.map((ship) => ({ at: ship.departedAt, key: ship.id, ship, docked: null })),
     ...home.map((docked) => ({ at: docked.at, key: docked.key, ship: null, docked })),
@@ -70,6 +77,14 @@ function News({ recent, home, onShow, onList }: Inside) {
     <>
       {!events.length && <p className="note">Nothing yet. The next ship to leave or come home shows up here.</p>}
       <ul className="mine">
+        {firsts.map((i) => (
+          <li key={i.id}>
+            <button onClick={() => onIsland(i.id)}>
+              <img className="art" src={dataUrl(islandSvg(i.id, 1))} alt="" />
+              <span className="row"><b>{islandOf(i.id)?.name} got its first captain</b><span>{ago(t - i.firstAt!)}</span></span>
+            </button>
+          </li>
+        ))}
         {events.map(({ key, at, ship, docked }) => (
           <li key={key}>
             {ship ? (

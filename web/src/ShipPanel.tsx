@@ -1,5 +1,6 @@
 import type { OwnShip, ShipDetail } from '../../shared/api.ts';
 import { FLAG_NAMES } from '../../shared/flags.ts';
+import { islandOf } from '../../shared/islands.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
 import type { Picked } from './App.tsx';
 import { Panel } from './Panel.tsx';
@@ -34,7 +35,24 @@ function Voyage({ ship }: { ship: ShipDetail | OwnShip }) {
   );
 }
 
-export function ShipPanel({ picked, onClose, onRetry, onFind }: { picked: Picked; onClose: () => void; onRetry: () => void; onFind: (() => void) | null }) {
+interface Props {
+  picked: Picked;
+  onClose: () => void;
+  onRetry: () => void;
+  onFind: (() => void) | null;
+  onIsland: (id: string) => void;
+  onIslands: () => void;
+}
+
+/** What the captain says, kept apart from what the ledger says. */
+function Choice({ ship, onIsland, onIslands }: { ship: ShipDetail | OwnShip } & Pick<Props, 'onIsland' | 'onIslands'>) {
+  const island = ship.island && islandOf(ship.island);
+  if (island) return <p className="said">Captain's choice: <button className="link" onClick={() => onIsland(island.id)}>{island.name}</button></p>;
+  if (!isOwn(ship) || ship.status === 'collected') return null;
+  return <p className="said">Which app does it back? <button className="link" onClick={onIslands}>Choose an island</button></p>;
+}
+
+export function ShipPanel({ picked, onClose, onRetry, onFind, onIsland, onIslands }: Props) {
   const { ship, failed } = picked;
   return (
     <Panel label="Ship" onClose={onClose}>
@@ -56,6 +74,7 @@ export function ShipPanel({ picked, onClose, onRetry, onFind }: { picked: Picked
             {ship.claimed && !isOwn(ship) ? "Read from Pi's public ledger. Claimed ships show only their class and month." : "Read from Pi's public ledger."}
             {!ship.claimed && onFind && <> <button className="link" onClick={onFind}>Is it yours?</button></>}
           </p>
+          <Choice ship={ship} onIsland={onIsland} onIslands={onIslands} />
         </>
       ) : failed ? (
         <p className="when">This ship's details did not load. <button className="link" onClick={onRetry}>Try again</button></p>

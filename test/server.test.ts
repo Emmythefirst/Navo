@@ -427,3 +427,26 @@ test('no wallet from Pi is explained, and a bad token or session gets nowhere', 
   assert.equal((await app.inject({ url: '/api/me', headers: { authorization: `Bearer ${'x'.repeat(43)}` } })).statusCode, 401);
   await app.close();
 });
+
+test('a slow ledger does not keep a captain waiting, and its answer still arrives', async () => {
+  const { fleet, reader } = setup();
+  ledger = [stake(1)];
+  await reader.catchUp();
+  let answer = (_: LedgerShip[]) => {};
+  const captains = new Captains({
+    store,
+    fleet,
+    patienceMs: 50,
+    pi: { user: async () => ({ uid: 'u-slow', username: 'slow' }), wallets: async () => ({ addresses: [stake(1).wallet], access: 'granted' }) },
+    ledger: { stakesOf: () => new Promise<LedgerShip[]>((done) => (answer = done)), pastVoyages: async () => [] },
+  });
+  const begun = Date.now();
+  const { me, session } = await captains.signIn('slow');
+  assert.ok(Date.now() - begun < 2000);
+  assert.equal(me.ships.length, 1, 'the ship we already knew');
+  assert.equal(me.historyRead, false, 'so the phone asks again');
+  answer([stake(1), { ...stake(2), wallet: stake(1).wallet }]);
+  await captains.settled();
+  const later = (await captains.me((await captains.whoIs(session))!))!;
+  assert.deepEqual([later.ships.length, later.historyRead], [2, true]);
+});

@@ -5,10 +5,12 @@ import compress from '@fastify/compress';
 import statics from '@fastify/static';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import type { LiveSnapshot, ShipDetail, Stats } from '../shared/api.ts';
+import { ISLANDS } from '../shared/islands.ts';
 import { SHIP_CLASSES } from '../shared/world.ts';
 import type { Captains } from './captains.ts';
 import type { Store } from './db.ts';
 import { type Fleet, publish } from './fleet.ts';
+import { Islands } from './islands.ts';
 import { NotSignedIn } from './pi.ts';
 import { type Purchases, Refused } from './purchases.ts';
 import type { Reader } from './reader.ts';
@@ -65,6 +67,7 @@ export async function getStats({ store, fleet, reader }: Pick<Parts, 'store' | '
 
 export async function buildApp(parts: Parts) {
   const { store, fleet, feed, captains } = parts;
+  const islands = new Islands({ store, captains });
   const app = Fastify({ logger: false });
   await app.register(compress, { threshold: 1024 });
 
@@ -177,6 +180,16 @@ export async function buildApp(parts: Parts) {
     return publish(row);
   });
 
+  app.get('/api/islands', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return islands.all();
+  });
+
+  app.get<{ Params: { id: string } }>('/api/islands/:id', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return (await islands.one(req.params.id)) ?? reply.code(404).send({ error: 'There is no such island.' });
+  });
+
   // ---- captains: everything below needs a sign-in ----
 
   /** Counts tries a minute from one place. */
@@ -262,6 +275,44 @@ export async function buildApp(parts: Parts) {
       const id = await captainOf(req);
       if (!(await captains.fly(id, req.params.id, req.body.ship))) return reply.code(404).send({ error: 'That flag or ship is not yours, or the ship is already home.' });
       return reply.header('Cache-Control', 'no-store').send(await captains.me(id));
+    },
+  );
+
+  const anIsland = ISLANDS.map((i) => i.id);
+  app.put<{ Params: { id: string }; Body: { island: string | null } }>(
+    '/api/me/ships/:id/island',
+    { schema: { body: { type: 'object', required: ['island'], properties: { island: { enum: [...anIsland, null] } } } } },
+    async (req, reply) => {
+      const id = await captainOf(req);
+      if (!(await islands.dock(id, req.params.id, req.body.island))) return reply.code(404).send({ error: 'That ship is not yours, or its Pi has been collected.' });
+      return reply.header('Cache-Control', 'no-store').send(await captains.me(id));
+    },
+  );
+
+  app.put<{ Params: { island: string } }>(
+    '/api/me/visits/:island',
+    { schema: { params: { type: 'object', properties: { island: { enum: anIsland } } } } },
+    async (req, reply) => {
+      await store.visit(await captainOf(req), req.params.island);
+      return reply.code(204).send();
+    },
+  );
+
+  app.post<{ Body: { about: string; words: string } }>(
+    '/api/me/notes',
+    {
+      bodyLimit: 10_000,
+      schema: {
+        body: {
+          type: 'object',
+          required: ['about', 'words'],
+          properties: { about: { enum: ['a-missing-app', ...anIsland] }, words: { type: 'string', maxLength: 500, pattern: '\\S' } },
+        },
+      },
+    },
+    async (req, reply) => {
+      await islands.note(await captainOf(req), req.body.about, req.body.words.trim());
+      return reply.code(204).send();
     },
   );
 

@@ -1,9 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Me, OwnShip } from '../../shared/api.ts';
+import { ISLANDS, islandOf } from '../../shared/islands.ts';
 import { SHIP_CLASSES, YEAR } from '../../shared/world.ts';
 import { Flags } from './Flags.tsx';
 import { ShipArt } from './ShipArt.tsx';
+import { dataUrl } from './art.ts';
 import { count, date, pi, span } from './format.ts';
+import { islandSvg } from './islandArt.ts';
 import { now } from './live.ts';
 import { canSignIn, captain, loadPi } from './me.ts';
 
@@ -106,6 +109,40 @@ function Ships({ ships, onSea }: { ships: OwnShip[]; onSea?: (s: OwnShip) => voi
   );
 }
 
+/** Where this captain's ships are docked, and what they were first to do. */
+function Docks({ me, onIsland, onIslands }: { me: Me; onIsland: (id: string) => void; onIslands: () => void }) {
+  const docked = me.ships.filter((s) => s.island && s.status !== 'collected');
+  const at = [...new Set(docked.map((s) => s.island!))];
+  const { first, visited } = me.islands;
+  if (!me.ships.length) return null;
+  return (
+    <section>
+      <h3>Your islands</h3>
+      {!at.length && <p className="note">Each island is a Pi app. Dock your ship at the one your Pi backs, and help it grow.</p>}
+      <ul className="mine">
+        {at.map((id) => {
+          const ships = docked.filter((s) => s.island === id).length;
+          return (
+            <li key={id}>
+              <button onClick={() => onIsland(id)}>
+                <img className="art" src={dataUrl(islandSvg(id, 1))} alt="" />
+                <span className="row"><b>{islandOf(id)?.name}</b><span>{ships === 1 ? 'One ship' : `${ships} ships`} docked, your choice</span></span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {(first.length > 0 || visited.length > 0) && (
+        <dl className="record">
+          {first.length > 0 && <div><dd>{first.length}</dd><dt>first to dock at {first.length === 1 ? islandOf(first[0]!)?.name : 'these islands'}</dt></div>}
+          {visited.length > 0 && <div><dd>{visited.length} of {ISLANDS.length}</dd><dt>islands visited</dt></div>}
+        </dl>
+      )}
+      <button className="more" onClick={onIslands}>{at.length ? 'See all islands' : 'Choose an island'}</button>
+    </section>
+  );
+}
+
 function Settings({ me }: { me: Me }) {
   const [sure, setSure] = useState(false);
   return (
@@ -133,7 +170,7 @@ function Settings({ me }: { me: Me }) {
   );
 }
 
-export function MeScreen({ onSea }: { onSea: (ship: OwnShip) => void }) {
+export function MeScreen({ onSea, onIsland, onIslands }: { onSea: (ship: OwnShip) => void; onIsland: (id: string) => void; onIslands: () => void }) {
   const { status, me, error, fresh } = useSyncExternalStore(captain.subscribe, () => captain.state);
   const [all, setAll] = useState(false);
   useEffect(() => () => captain.met(), []);
@@ -181,6 +218,7 @@ export function MeScreen({ onSea }: { onSea: (ship: OwnShip) => void }) {
           <Ships ships={sea} onSea={onSea} />
         </section>
       )}
+      <Docks me={me} onIsland={onIsland} onIslands={onIslands} />
       <Flags me={me} onSea={onSea} />
       {(finished.length > 0 || !me.historyRead) && me.wallets.length > 0 && (
         <section>
