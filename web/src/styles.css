@@ -226,6 +226,9 @@ h2 { font: 800 40px/0.95 var(--tall); overflow-wrap: anywhere; }
 .problem { margin-top: 14px; font-weight: 600; color: #a32014; }
 .note { margin-top: 4px; color: var(--kelp); }
 
+.me .since { margin-top: 16px; padding: 16px 16px 4px; border-radius: 14px; background: #fff; border: 1px solid var(--mist); }
+.since .mine li:last-child { border-bottom: 0; }
+
 .hero { border-radius: 20px; padding: 22px 20px 20px; color: #fff; background: linear-gradient(#3272d4, #1b4a9f 70%, #143780); }
 .me .hero { margin-top: 16px; }
 .amount { font: 800 64px/0.95 var(--tall); margin-top: 6px; overflow-wrap: anywhere; }

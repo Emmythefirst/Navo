@@ -156,6 +156,15 @@ class Captain {
     }
   }
 
+  /** They are looking at their ships. Brings the newest, and counts as a visit. */
+  async look() {
+    if (!this.session) return;
+    try {
+      this.set({ me: await this.call('PUT', '/api/me/seen'), status: 'in' });
+      this.waitForHistory();
+    } catch {} // what is on the screen stays, and the next look counts
+  }
+
   private waitForHistory() {
     if (this.timer) clearTimeout(this.timer);
     if (this.state.me && !this.state.me.historyRead) this.timer = setTimeout(() => void this.reload(), 2500);

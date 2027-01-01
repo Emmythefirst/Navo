@@ -1,11 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Me, SignedIn } from '../shared/api.ts';
-import type { Store } from './db.ts';
+import { ISLANDS, stageOf } from '../shared/islands.ts';
+import type { CaptainRow, Store } from './db.ts';
 import { type Fleet, reveal } from './fleet.ts';
 import type { pastVoyages, stakesOf } from './ledger.ts';
 import type { Pi } from './pi.ts';
 
 const SESSION_DAYS = 30;
+/** Coming back sooner than this is still the same visit. */
+const SAME_VISIT = 3600;
 const seconds = () => Math.floor(Date.now() / 1000);
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const shorten = (address: string) => `${address.slice(0, 4)}...${address.slice(-4)}`;
@@ -136,7 +139,28 @@ export class Captains {
       historyRead: wallets.every((w) => !this.reading.has(w.address)),
       flags: await store.flagsOf(captainId),
       islands: await store.islandRecord(captainId),
+      away: await this.away(captain),
       shop: this.p.shop ?? null,
+    };
+  }
+
+  /** Call when a captain is looking at their ships. */
+  looked(captainId: number) {
+    return this.p.store.looked(captainId, seconds(), SAME_VISIT);
+  }
+
+  private async away({ id, seen_at, seen_before }: CaptainRow): Promise<Me['away']> {
+    const since = seen_at !== null && seen_at < seconds() - SAME_VISIT ? seen_at : seen_before;
+    if (since === null) return null;
+    const news = new Map((await this.p.store.islandNews(id, since)).map((n) => [n.island, n]));
+    return {
+      since,
+      islands: ISLANDS.flatMap((i) => {
+        const n = news.get(i.id);
+        if (!n?.more) return [];
+        const stage = stageOf(n.captains);
+        return [{ id: i.id, more: n.more, ...(stage > stageOf(n.before) ? { stage } : {}) }];
+      }),
     };
   }
 

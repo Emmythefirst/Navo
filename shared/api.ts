@@ -94,8 +94,17 @@ export interface Me {
   flags: OwnFlag[];
   /** islands where they were the first to dock, and islands they have looked at */
   islands: { first: string[]; visited: string[] };
+  /** What changed while they were away. Null on a first visit. */
+  away: Away | null;
   /** Null when this server cannot take payments. */
   shop: { price: number; testPi: boolean } | null;
+}
+
+export interface Away {
+  /** when they last looked at their ships, before this visit */
+  since: number;
+  /** islands their ships were already at, where other captains have docked since */
+  islands: { id: string; more: number; /** index into STAGES, only if it grew */ stage?: number }[];
 }
 
 export interface OwnFlag {

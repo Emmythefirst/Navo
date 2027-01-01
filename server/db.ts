@@ -86,6 +86,9 @@ create table if not exists notes (
   words      text not null,
   created_at bigint not null default extract(epoch from now())::bigint
 );
+-- The last time a captain looked at their ships, and the last time before this visit.
+alter table captains add column if not exists seen_at bigint;
+alter table captains add column if not exists seen_before bigint;
 create index if not exists ships_captain on ships (captain_id) where captain_id is not null;
 `;
 
@@ -127,6 +130,8 @@ export interface CaptainRow {
   pi_uid: string;
   username: string;
   show_name: boolean;
+  seen_at: number | null;
+  seen_before: number | null;
 }
 export interface PurchaseRow {
   captain_id: number | null;
@@ -331,6 +336,14 @@ export class Store {
       await db.query('update captains set show_name = $2 where id = $1', [id, show]);
       return { result: null, changed: true };
     });
+  }
+
+  /** After `gap` seconds away it is a new visit, and the last one becomes the one to compare with. */
+  async looked(id: number, now: number, gap: number) {
+    await this.pool.query(
+      'update captains set seen_before = case when seen_at < $2::bigint - $3::bigint then seen_at else seen_before end, seen_at = $2 where id = $1',
+      [id, now, gap],
+    );
   }
 
   async walletsOf(captainId: number): Promise<WalletRow[]> {
@@ -591,6 +604,21 @@ export class Store {
     );
     const visited = await this.pool.query('select island from visits where captain_id = $1 order by island', [captainId]);
     return { first: first.rows.map((r) => r.island), visited: visited.rows.map((r) => r.island) };
+  }
+
+  /** For each island where this captain was already docked at `since`: how many captains then, now, and new to it. */
+  async islandNews(captainId: number, since: number): Promise<{ island: string; before: number; captains: number; more: number }[]> {
+    const { rows } = await this.pool.query(
+      `select island, count(*) filter (where there) as before, count(*) filter (where here) as captains,
+         count(*) filter (where here and not there) as more
+       from (select island, captain_id, bool_or(ended_at is null) as here,
+               bool_or(docked_at <= $2 and (ended_at is null or ended_at > $2)) as there
+             from dockings where captain_id is not null group by island, captain_id) t
+       where island in (select island from dockings where captain_id = $1 and ended_at is null and docked_at <= $2)
+       group by island`,
+      [captainId, since],
+    );
+    return rows;
   }
 
   async visit(captainId: number, island: string) {

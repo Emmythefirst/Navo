@@ -9,6 +9,7 @@ import { count, date, pi, span } from './format.ts';
 import { islandSvg } from './islandArt.ts';
 import { now } from './live.ts';
 import { canSignIn, captain, loadPi } from './me.ts';
+import { newsFor } from './since.ts';
 
 const className = (s: OwnShip) => `${s.ghost ? 'Ghost ' : ''}${s.ghost ? SHIP_CLASSES[s.c]!.toLowerCase() : SHIP_CLASSES[s.c]}`;
 const far = (s: OwnShip) => s.h - s.departedAt > 100 * YEAR;
@@ -80,6 +81,29 @@ function Hero({ ship, fresh, onSea }: { ship: OwnShip; fresh: boolean; onSea: (s
       <Journey ship={ship} />
       {ship.status === 'at-sea' && <button className="go" onClick={() => onSea(ship)}>See it on the sea</button>}
       {home && <p className="care">Only you can collect it. Navo never holds or moves your Pi.</p>}
+    </section>
+  );
+}
+
+/** The reason to come back: what changed since the last visit. Nothing to tell, no card. */
+function Since({ me, onSea, onIsland }: { me: Me; onSea: (s: OwnShip) => void; onIsland: (id: string) => void }) {
+  const news = newsFor(me, now());
+  if (!news.length) return null;
+  return (
+    <section className="since">
+      <h3>Since you were last here</h3>
+      <ul className="mine">
+        {news.map(({ words, ship, island }) => {
+          const body = (
+            <>
+              {ship ? <ShipArt ship={ship} /> : <img className="art" src={dataUrl(islandSvg(island!, 1))} alt="" />}
+              <span>{words}</span>
+            </>
+          );
+          const go = island ? () => onIsland(island) : ship?.status === 'at-sea' ? () => onSea(ship) : null;
+          return <li key={words}>{go ? <button onClick={go}>{body}</button> : <div>{body}</div>}</li>;
+        })}
+      </ul>
     </section>
   );
 }
@@ -175,6 +199,15 @@ export function MeScreen({ onSea, onIsland, onIslands }: { onSea: (ship: OwnShip
   const { status, me, error, fresh } = useSyncExternalStore(captain.subscribe, () => captain.state);
   const [all, setAll] = useState(false);
   useEffect(() => () => captain.met(), []);
+  const known = !!me;
+  useEffect(() => {
+    if (!known) return;
+    // Pi Browser can keep a page for days, so coming back to it counts too.
+    const look = () => void (document.visibilityState === 'visible' && captain.look());
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, [known]);
 
   if (status === 'checking') return <div className="me"><p className="plain" role="status">Finding your ships…</p></div>;
   if (!me) return <div className="me"><SignedOut busy={status === 'signing-in'} error={error} /></div>;
@@ -191,6 +224,7 @@ export function MeScreen({ onSea, onIsland, onIslands }: { onSea: (ship: OwnShip
     <div className="me">
       <p className="hello">Captain <b>{me.username}</b>{me.wallets.length > 0 && <small>Wallet {me.wallets.join(', ')}</small>}</p>
       {error && <p className="problem" role="alert">{error} <button className="link" onClick={() => void captain.reload()}>Try again</button></p>}
+      <Since me={me} onSea={onSea} onIsland={onIsland} />
       {first ? (
         <Hero ship={first} fresh={fresh} onSea={onSea} />
       ) : me.walletAccess !== 'granted' ? (

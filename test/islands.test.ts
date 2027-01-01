@@ -184,3 +184,66 @@ test('notes reach us, a few a day, and lose their name when the captain leaves',
   assert.equal(rows.length, 5);
   assert.deepEqual(rows[0], { captain_id: null, about: 'a-missing-app', words: 'Please add my favourite' });
 });
+
+test('a captain who was away hears who docked at their islands since, and nothing else', async () => {
+  const { app, signIn, me, dock } = await setup();
+  const look = async (as: Record<string, string>) => (await app.inject({ method: 'PUT', url: '/api/me/seen', headers: as })).json<Me>();
+  const awayFor = (seconds: number) => store.pool.query('update captains set seen_at = seen_at - $1, seen_before = seen_before - $1', [seconds]);
+  assert.equal((await app.inject({ method: 'PUT', url: '/api/me/seen' })).statusCode, 401);
+
+  const ada = await signIn('ada');
+  const [first, second] = (await me(ada)).ships.filter((s) => s.status === 'at-sea');
+  await dock(ada, first!.id, 'map-of-pi');
+  assert.equal((await me(ada)).away, null, 'nothing to compare a first visit with');
+  assert.equal((await look(ada)).away, null);
+  const ben = await signIn('ben');
+  const bens = (await me(ben)).ships[0]!;
+
+  // Six days pass, in which Ben docks where Ada is, and Ada's own second ship changes nothing.
+  await awayFor(6 * 86_400);
+  await wait(6 * 86_400 + 60);
+  await dock(ben, bens.id, 'map-of-pi');
+  const before = await me(ada);
+  assert.deepEqual(before.away!.islands, [{ id: 'map-of-pi', more: 1 }]);
+  assert.ok(Math.abs(now() - before.away!.since - 6 * 86_400) < 5);
+  assert.deepEqual((await look(ada)).away, before.away, 'looking does not wipe it');
+  assert.deepEqual((await look(ada)).away, before.away, 'nor does looking twice');
+  assert.equal(JSON.stringify(before.away).includes('ben'), false);
+  await dock(ada, second!.id, 'map-of-pi');
+  assert.equal((await me(ada)).away!.islands[0]!.more, 1, 'their own ship is not news');
+  await dock(ada, second!.id, 'bnpi');
+  assert.equal((await me(ada)).away!.islands.length, 1, 'an island they only just reached is not news');
+
+  await wait(2 * 3600); // past the hour in which leaving would leave no trace
+  await dock(ben, bens.id, null);
+  assert.deepEqual((await me(ada)).away!.islands, [], 'someone who came and went is not there to be news');
+  await dock(ben, bens.id, 'map-of-pi');
+  assert.equal((await me(ada)).away!.islands[0]!.more, 1);
+
+  // The next visit starts from this one, so Ben is not news twice.
+  await awayFor(2 * 86_400);
+  await wait(2 * 86_400);
+  assert.deepEqual((await look(ada)).away!.islands, []);
+  // Leaving and coming back does not make him new either.
+  await dock(ben, bens.id, null);
+  await dock(ben, bens.id, 'map-of-pi');
+  assert.deepEqual((await me(ada)).away!.islands, []);
+  await dock(ben, bens.id, null);
+  assert.deepEqual((await me(ada)).away!.islands, []);
+});
+
+test('an island that grew while a captain was away says what it has become', async () => {
+  const { signIn, me, dock } = await setup();
+  const ada = await signIn('ada');
+  await dock(ada, (await me(ada)).ships[0]!.id, 'bnpi');
+  const crowd = (from: number, to: number, at: number) => store.pool.query(
+    `with c as (insert into captains (pi_uid, username) select 'crowd-' || n, 'crowd' from generate_series($1::int, $2::int) n returning id)
+     insert into dockings (island, captain_id, docked_at) select 'bnpi', id, $3 from c`, [from, to, at]);
+  await wait(5 * 86_400);
+  await store.pool.query('update captains set seen_at = $1', [now() - 3 * 86_400]);
+  await crowd(1, 8, now() - 4 * 86_400);
+  await crowd(9, 9, now() - 86_400);
+  assert.deepEqual((await me(ada)).away!.islands, [{ id: 'bnpi', more: 1 }], '10 captains is still a settlement');
+  await crowd(10, 10, now() - 3600);
+  assert.deepEqual((await me(ada)).away!.islands, [{ id: 'bnpi', more: 2, stage: 2 }], '11 make a village');
+});

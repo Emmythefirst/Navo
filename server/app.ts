@@ -258,6 +258,13 @@ export async function buildApp(parts: Parts) {
     return me;
   });
 
+  /** The captain is looking at their ships now. Answers with the ships, so the phone asks once. */
+  app.put('/api/me/seen', async (req, reply) => {
+    const id = await captainOf(req);
+    await captains.looked(id);
+    return reply.header('Cache-Control', 'no-store').send(await captains.me(id));
+  });
+
   app.patch<{ Body: { showName: boolean } }>(
     '/api/me',
     { schema: { body: { type: 'object', required: ['showName'], properties: { showName: { type: 'boolean' } } } } },

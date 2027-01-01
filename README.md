@@ -1,6 +1,6 @@
 # Navo
 
-Every ship is someone's real Pi, backing a Pi app. Find yours.
+**Is your Pi home?** Every ship is someone's real Pi, backing a Pi app. Find yours, and Navo tells you when it is home.
 
 Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real stake, read from Pi's public Mainnet ledger. The nearer a ship is to the harbour, the sooner its Pi unlocks. Navo never holds, moves or locks anyone's Pi.
 
@@ -11,6 +11,7 @@ Navo shows Pi's Ecosystem Directory stakes as a live sea. Each ship is one real 
 - A harbour to explore: signposts open the ships that are home, the latest real arrivals and departures, and a lookout that sails you to any kind of ship
 - The same ships as a plain list, for screen readers and phones without WebGL
 - Find your ship: sign in with Pi to see your own stakes, past voyages and any Pi waiting to be collected
+- Since you were last here: when you come back, your page says what changed. A ship came home, the next one is six days closer, two more captains docked at your island
 - Islands: twelve real Pi apps, each with its own page. A captain docks a ship at the app they say it backs, and the island grows with the number of captains, never with Pi. The ledger does not say which app a stake backed, so it is always shown as the captain's choice
 - Fly a flag: pay once in Pi for a signal flag, one for each letter, and everyone at sea sees it on your ship. It is only for show. This has been tested against a stand-in for Pi's payment service, not with a real payment yet
 
